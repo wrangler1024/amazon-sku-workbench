@@ -57,6 +57,8 @@
 .product-mode-control select{width:auto;max-width:100%;font-size:12px;font-weight:400}
 .shared-copy-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:16px 0}
 .shared-brief-fields .brief-delivery-summary{flex-wrap:wrap;gap:12px;margin:16px 0}
+/* Keep each label and its full-width textarea inside one unbroken field card. */
+.shared-brief-fields .brief-fields>.field{display:grid;gap:8px;min-width:0}
 .shared-language-section{margin:22px 0 12px;min-width:0}
 .shared-language-section>.multi-helper{margin:8px 0 14px}
 .shared-language-row{padding:14px 0;border-bottom:1px solid var(--line);min-width:0}

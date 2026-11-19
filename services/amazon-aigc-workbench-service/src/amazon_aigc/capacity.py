@@ -45,6 +45,7 @@ def claim(c, settings, kind):
         " ORDER BY h.started_at DESC LIMIT 1"
         ") h ON true "
         "WHERE j.kind=%s AND j.state='queued' AND j.run_after<=now() "
+        "AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.id=j.work_item_id AND w.removed_at IS NOT NULL) "
         "AND (%s<>'model' OR coalesce(a.active,0)<%s) "
         "ORDER BY coalesce(a.active,0),h.last_started ASC NULLS FIRST,j.created_at,j.id "
         "FOR UPDATE OF j SKIP LOCKED LIMIT 1",

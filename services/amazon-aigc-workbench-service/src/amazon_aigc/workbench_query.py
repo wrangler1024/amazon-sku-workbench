@@ -88,7 +88,7 @@ def model(user, tab=""):
       LEFT JOIN publication_targets pt ON pt.id=CASE WHEN mc.site IS NOT NULL THEN mc.publication_target_id ELSE d.publication_target_id END
       LEFT JOIN LATERAL(SELECT id,listing_version,created_at FROM publication_records x WHERE x.document_id=d.id AND x.target_id=pt.id AND x.withdrawn_at IS NULL ORDER BY created_at DESC,id DESC LIMIT 1)p ON true
       LEFT JOIN LATERAL(SELECT x.delivery_id,x.created_at FROM image_receipts x JOIN artwork_deliveries xd ON xd.id=x.delivery_id JOIN artwork_tasks xt ON xt.id=xd.task_id WHERE xt.document_id=d.id AND (am.site IS NULL OR xd.marketplace=am.site) AND x.invalidated_at IS NULL AND x.withdrawn_at IS NULL ORDER BY x.created_at DESC,x.id DESC LIMIT 1)ir ON true
-      WHERE {allowed}
+      WHERE w.removed_at IS NULL AND ({allowed})
     ), flags AS (
       SELECT *,CASE WHEN editor_mode='pan_eu' THEN cardinality(editor_targets)>0 AND NOT market_pending_listing AND NOT market_pending_brief AND NOT market_copy_ready AND task_state='accepted' AND task_brief_version=market_brief_version AND market_sites @> editor_targets AND NOT market_images_ready ELSE coalesce(listing_version IS NOT NULL AND brief_version IS NOT NULL
         AND listing_version=published_version AND task_brief_version=brief_version AND images_uploaded,false) END AS completed,

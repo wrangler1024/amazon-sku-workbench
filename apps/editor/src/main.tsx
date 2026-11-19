@@ -28,6 +28,8 @@ import SupplierPairing from './SupplierPairing';
 import VisionPanel from './VisionPanel';
 import CollectionPanel,{jobLabel,sourceLabel} from './CollectionPanel';
 import WorkbenchHeader from './WorkbenchHeader';
+import WorkbenchActions from './WorkbenchActions';
+import RemovedItems,{RemoveItemDialog,type RestoredItem} from './RemovedItems';
 import {completedEditorState,editorTabs,visibleNavigation,defaultTab,pendingEdit,legacyArchived,editorRows,pageRows,badge,matchesProductQuery} from './workbenchNavigation';
 import WorkList from './WorkList';
 import {api,apiRead,apiFetch,briefFields,briefImageCount,dateText,emptyBrief,emptyListing,fullCopy} from './api';
@@ -41,6 +43,7 @@ function App(){
  const [me,setMe]=useState<any>(null),[login,setLogin]=useState(false),[items,setItems]=useState<any[]>([]),[people,setPeople]=useState<any[]>([]),[data,setData]=useState<any>(null),[draft,setDraft]=useState<any>(null),[dirty,setDirty]=useState<string[]>([]),[selected,setSelected]=useState(''),[tab,setTab]=useState(!embedded&&location.hash==='#admin'?'admin':'facts'),[stage,setStage]=useState('facts'),[query,setQuery]=useState(''),[site,setSite]=useState(''),[filter,setFilter]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState(''),[provider,setProvider]=useState('deepseek'),[modal,setModal]=useState(''),[zoom,setZoom]=useState<ViewerSelection|null>(null),[uploadIds,setUploadIds]=useState<string[]>([]),[note,setNote]=useState(''),[urgent,setUrgent]=useState(false),[due,setDue]=useState(''),[publicationVersion,setPublicationVersion]=useState('confirmed'),[registerNow,setRegisterNow]=useState(0);
  const openZoom=(id:string,ids:string[]=[id])=>setZoom({images:ids.map(value=>({src:'/api/assets/'+value,name:data?.assets?.find((a:any)=>a.id===value)?.name||'商品原图'})),index:Math.max(0,ids.indexOf(id))});
  const [factsOpen,setFactsOpen]=useState(false);
+ const [removedOpen,setRemovedOpen]=useState(false);
  const [previewArtist,setPreviewArtist]=useState('');
  const previewOnly=tab==='mine'&&!!previewArtist;
  const views=useRef<Record<string,any>>({});
@@ -66,6 +69,9 @@ function App(){
  const [theme,setTheme]=useState(()=>localStorage.getItem('amazon-workbench-theme')||'forest');const selectionToken=useRef(0),editToken=useRef(0);
  const user=me?.user,roles=user?.roles||[],admin=roles.includes('admin'),lead=admin||roles.includes('art_lead'),artist=roles.includes('artist')||roles.includes('art_lead'),operator=admin||roles.includes('operator')||roles.includes('supervisor');
  const multi=data?.item.editor_mode==='pan_eu';
+ const supervisor=roles.includes('supervisor');
+ const canBrowseRemoved=!previewOnly&&(admin||supervisor);
+ const canRemove=canBrowseRemoved&&(admin||user?.groups?.includes(data?.item.group_name));
  const task=data?.tasks.find((t:any)=>!['accepted','withdrawn'].includes(t.state))||data?.tasks[0],locked=!!task&&!['accepted','withdrawn'].includes(task.state),canManage=!!data&&(admin||data.item.owner_id===user?.id),publishing=tab.endsWith('Publication'),editing=editorTabs.includes(tab),archived=!!data&&editing&&legacyArchived(data,tab),canEdit=canManage&&!archived;
  const [refreshing,setRefreshing]=useState(false),[connected,setConnected]=useState(true);
  const actorLabel=roles.includes('art_lead')?'美工负责人':artist?'内部美工':admin?'管理员':roles.includes('supervisor')?'运营主管':'运营';
@@ -74,7 +80,7 @@ function App(){
  const peopleReadAt=useRef(Date.now());
  const pageRef=useRef(listing);pageRef.current=listing;
  useEffect(()=>{if(listing.page)setItems(old=>[...listing.page.items,...old.filter(i=>i.id===selected&&!listing.page.items.some((r:any)=>r.id===i.id))])},[listing.page]);
- useEffect(()=>{if(bootReady&&editing&&listing.page&&!selected&&!detailLoading&&!busy&&listing.page.items.length)void select(listing.page.items[0].id,true,true)},[listing.page,selected,bootReady,editing]);
+ useEffect(()=>{if(bootReady&&editing&&listing.page&&!selected&&!detailLoading&&!busy&&listing.page.items.length)void select(listing.page.items[0].id,true,true)},[listing.page,selected,bootReady,editing,busy]);
 
  useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>setNotice(''),6000);return()=>clearTimeout(timer)},[notice]);
  useEffect(()=>{document.documentElement.dataset.amazonTheme=theme;localStorage.setItem('amazon-workbench-theme',theme)},[theme]);
@@ -154,7 +160,7 @@ function App(){
   if(!skipSave)stashEditor();const token=++selectionToken.current;setDetailLoading(true);setError('');setNotice('');
   try{const cached=targetEditor?editorDrafts.current.get(id):null;const d=cached?.data||await api('/api/items/'+id+(targetEditor?'?compact=true':''));if(token===selectionToken.current){setSelected(id);if(cached){setData(cached.data);setDraft(cached.draft);setDirty(cached.dirty);setUrgent(cached.urgent);setDue(cached.due)}else adopt(d);setNote('');setRegisterNow(0);return true}}catch(e:any){if(token===selectionToken.current)setError(e.message)}finally{if(token===selectionToken.current)setDetailLoading(false)}
  }
- async function changeTab(t:string,id?:string){
+ async function changeTab(t:string,id?:string,itemScope='all'){
   if(actionRunning.current||t==='admin'&&(embedded||!admin))return;
   if(t!=='admin'&&!visibleNavigation(roles).some(n=>n[0]===t))return;
   if(pendingReviewSave.current&&!await pendingReviewSave.current())return;
@@ -162,7 +168,7 @@ function App(){
   const v=views.current[t]||{query:'',site:'',scope:'pending',selected:'',page:1,range:'7',from:'',to:''};
   const target=id||(editorTabs.includes(t)?v.selected:'');
   const targetPreview=t==='mine'&&admin?(previewArtist||(!artist?'all':'')):'';setPreviewContext(targetPreview);if(t==='mine')setPreviewArtist(targetPreview);
-  selectionToken.current++;setTab(t);if(editorTabs.includes(t))setStage(t);setQuery(id?'':v.query);setSite(v.site);setEditScope(id&&editorTabs.includes(t)?'all':v.scope);setTimeRange(id?'all':v.range);setDateFrom(v.from);setDateTo(v.to);setEditPage(id?1:v.page);setModal('');setFactsOpen(false);setNotice('');setSelected('');setData(null);setDraft(null);setDirty([]);
+  selectionToken.current++;setTab(t);if(editorTabs.includes(t))setStage(t);setQuery(id?'':v.query);setSite(v.site);setEditScope(id&&editorTabs.includes(t)?itemScope:v.scope);setTimeRange(id?'all':v.range);setDateFrom(v.from);setDateTo(v.to);setEditPage(id?1:v.page);setModal('');setFactsOpen(false);setNotice('');setSelected('');setData(null);setDraft(null);setDirty([]);
   if(target)await select(target,true,editorTabs.includes(t));
  }
  async function changePreviewArtist(id:string){
@@ -186,6 +192,25 @@ function App(){
  const command=(action:string,payload:any={})=>act(()=>api('/api/items/'+selected+'/'+action,'POST',{revision:data.document.revision,data:payload}));
  const artwork=async(action:string,payload:any={},reviewRevision?:number)=>{const r=await act(()=>api('/api/artwork/'+task.id+'/'+action,'POST',{revision:reviewRevision??task.revision,data:payload}));if(reviewSucceeded(action,r)&&!task.market_sites?.length){const updated=r.tasks.find((t:any)=>t.id===task.id);if(updated)setItems(old=>old.map(i=>i.id===r.item.id?{...i,task:updated,delivery:r.deliveries.find((d:any)=>d.id===updated.current_delivery_id)}:i));closeDetail();setNotice(payload.result==='accepted'?'验收通过，已返回列表':'已退回返修，已返回列表')}if(r&&action==='withdraw'){setTab('brief');setEditScope('pending');setQuery('');setSite('');setStage('brief');setNotice('图需已撤回，商品已回到待编辑')}return r};
  async function reopen(section:string){const r=await act(async()=>{const d=await persist();return api('/api/items/'+selected+'/reopen-edit','POST',{revision:d.document.revision,data:{section}})},'已进入编辑','正在保存并进入编辑…');if(r){setTab(section);setEditScope('pending');setQuery('');setSite('');setStage(section);setModal('');setNotice('已进入编辑，商品已回到待编辑；历史版本和刊登记录已保留')}}
+ async function removeCurrent(reason:string){
+  if(dirty.length||!canRemove||!data)return;
+  await act(async()=>{
+   const result=await api('/api/items/'+selected+'/remove','POST',{revision:data.document.revision,data:{reason}});
+   pageRef.current.invalidate();
+   editorDrafts.current.delete(selected);
+   closeDetail();
+   setFactsOpen(false);
+   return result;
+  },data.item.code+' 已移出工作台','正在移出商品…');
+ }
+ function onRestored(){
+  pageRef.current.invalidate();
+  void pageRef.current.refresh(true,undefined,true);
+ }
+ function viewRestored(item:RestoredItem){
+  setRemovedOpen(false);
+  void changeTab('facts',item.id,item.facts_confirmed?'confirmed':'pending');
+ }
  async function changeEditScope(scope:string){setEditScope(scope);setEditPage(1);setQuery('')}
  function changeSearch(value:string){setQuery(value);setEditPage(1)}
  function changeTime(value:string,from='',to=''){setTimeRange(value);setDateFrom(from);setDateTo(to);setEditPage(1)}
@@ -243,7 +268,7 @@ function App(){
  <div className="live-actions"><Button kind="primary" disabled={busy||!canEdit} onClick={()=>save('sources')}>保存{competitor?'竞品参考':'货源资料'}</Button></div></>}
  if(login)return <main className="workbench-loading"><p role="alert">{error||'暂时无法连接，请重试。'}</p><div className="workbench-loading-actions">{!isBaseEmbedded&&<a className="button primary" href="/auth/login" target="_blank" rel="noreferrer">飞书登录</a>}<Button onClick={()=>location.reload()}>{isBaseEmbedded?'重新连接':'已登录，刷新页面'}</Button></div></main>;
  if(!bootReady)return <main className="workbench-loading" role="status" aria-label="连接亚马逊编辑工作台"><span>连接亚马逊编辑工作台<span className="loading-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></span></main>;
- return <main className="app-shell"><WorkbenchHeader user={user} role={actorLabel} theme={theme} setTheme={setTheme} connected={connected} refreshing={refreshing} busy={busy} onRefresh={refreshData} admin={admin&&!embedded} onAdmin={()=>changeTab('admin')}/>
+ return <main className="app-shell"><WorkbenchHeader user={user} role={actorLabel} theme={theme} setTheme={setTheme} connected={connected} refreshing={refreshing} busy={busy} onRefresh={refreshData} admin={admin&&!embedded} onAdmin={()=>changeTab('admin')} onRemovedItems={canBrowseRemoved?()=>setRemovedOpen(true):undefined}/>
  <nav className="tabs" aria-label="工作区">{tabs.map(([id,icon,label])=><button className={tab===id?'active':''} key={id} disabled={busy} aria-current={tab===id?'page':undefined} onClick={()=>changeTab(id)}><Icon name={icon}/>{label}<span className="count">{listing.summary?.badges?.[id]??0}</span></button>)}</nav>
 
  {!modal&&<ActionFeedback error={error} notice={notice} progress={progress||(refreshing?'正在刷新数据…':'')} onClose={()=>{setError('');setNotice('')}}/>}
@@ -253,7 +278,10 @@ function App(){
  {!editing&&<section className="panel" hidden={!!data}>{['tasks','mine','review'].includes(tab)&&<p className="list-refresh-status" role="status">{listRefreshFailed?'自动更新暂时失败，稍后重试；也可点击刷新数据。':'每10秒自动更新 · 切回页面立即更新'}</p>}{listing.error&&<p className="note-box">{listing.error} <Button kind="text small" onClick={()=>listing.refresh()}>重试</Button></p>}<WorkList page={listing.page} loading={listing.loading} previewArtist={previewArtist} onPreviewArtist={changePreviewArtist} readOnly={previewOnly||tab==='mine'&&admin&&!artist||tab==='review'&&!operator} error={error} key={tab} tab={tab} view={listViews[tab]||{}} setView={(v:any)=>setListViews(old=>({...old,[tab]:v}))} onJump={changeTab} rows={rows} people={people} open={openWork} lead={lead} artist={artist} busy={busy} assign={assign} claim={claim} taskCommand={listTaskCommand} user={user} copyListing={copyListing} register={registerListing}/></section>}
 
  <section className="panel editor-shell" inert={detailLoading||undefined} hidden={!editing&&!data} aria-label="内容编辑工作区">{!data||!draft?editing?<div className="empty"><Icon name="box"/><h3>{detailLoading||listing.loading?'正在加载商品资料…':rows.length?'选择左侧商品，开始编辑':editScope==='pending'&&!query&&!site?'待编辑任务已完成':'暂无匹配商品'}</h3><p>{editScope==='pending'?'未完结商品可在全部任务中查看，刊登历史在文案刊登和图片刊登中查询。':'可按商品名称、SKU或站点查找。'}</p>{editScope==='pending'&&<Button kind="soft" onClick={()=>changeEditScope('all')}>查看全部任务</Button>}</div>:null:<>
- <div className={editing?'editor-toolbar':undefined}><div className="product-header"><div className="product-ident"><PreviewThumb id={items.find(x=>x.id===selected)?.thumbnail_id} name={data.item.name}/><div><p className="record-code">{data.item.task_number&&<span className="task-number">任务编号 {data.item.task_number}</span>}{data.item.code}{previewOnly&&<span className="pill neutral">只读预览 · {people.find(p=>p.id===task?.assignee_id)?.name}</span>}<span className="pill green"><Icon name="check"/>选品已通过</span></p><h2>{data.item.name} {task?.urgent&&<span className="pill amber">加急</span>}</h2><div className="product-meta"><span>{data.item.site} {siteNames[data.item.site]} · {languages[data.item.site]}</span><span>{data.item.group_name}</span><span>内容负责人 {items.find(i=>i.id===selected)?.owner_name||data.item.review_snapshot?.['提交运营']?.[0]?.name||'已绑定运营'}</span></div></div></div><div className="header-actions">{!editing&&<Button icon="list" onClick={async()=>{if(pendingReviewSave.current&&!await pendingReviewSave.current())return;closeDetail()}}>返回列表</Button>}{editing?<>{canManage&&<Button icon="edit" disabled={busy} onClick={()=>setModal('reopen')}>修改</Button>}<Button icon="history" onClick={()=>{setModal('history');void loadHistory()}}>版本记录</Button><Button icon="save" disabled={busy||!canEdit} onClick={()=>save()}>保存草稿</Button></>:publishing&&canEdit?<Button icon="edit" disabled={busy} onClick={()=>reopen('listing')}>修改文案</Button>:null}</div></div>
+ <div className={editing?'editor-toolbar':undefined}><div className="product-header"><div className="product-ident"><PreviewThumb id={items.find(x=>x.id===selected)?.thumbnail_id} name={data.item.name}/><div><p className="record-code">{data.item.task_number&&<span className="task-number">任务编号 {data.item.task_number}</span>}{data.item.code}{previewOnly&&<span className="pill neutral">只读预览 · {people.find(p=>p.id===task?.assignee_id)?.name}</span>}<span className="pill green"><Icon name="check"/>选品已通过</span></p><h2>{data.item.name} {task?.urgent&&<span className="pill amber">加急</span>}</h2><div className="product-meta"><span>{data.item.site} {siteNames[data.item.site]} · {languages[data.item.site]}</span><span>{data.item.group_name}</span><span>内容负责人 {items.find(i=>i.id===selected)?.owner_name||data.item.review_snapshot?.['提交运营']?.[0]?.name||'已绑定运营'}</span></div></div></div><div className="header-actions">{!editing&&<Button icon="list" onClick={async()=>{if(pendingReviewSave.current&&!await pendingReviewSave.current())return;closeDetail()}}>返回列表</Button>}{editing?<>{canManage&&<Button icon="edit" disabled={busy} onClick={()=>setModal('reopen')}>修改</Button>}<Button icon="history" onClick={()=>{setModal('history');void loadHistory()}}>版本记录</Button><Button icon="save" disabled={busy||!canEdit} onClick={()=>save()}>保存草稿</Button>
+ {canRemove&&<WorkbenchActions label="当前商品更多操作" action="移出工作台" disabled={busy||refreshing}
+  onAction={()=>{setError('');setNotice('');setModal('remove-item')}}/>}
+ </>:publishing&&canEdit?<Button icon="edit" disabled={busy} onClick={()=>reopen('listing')}>修改文案</Button>:null}</div></div>
  {editing?<div className="editor-context-bar"><span className={'pill '+(archived||data.document.facts_version&&!dirty.includes('facts')?'green':'amber')}>{archived?'原流程 · 已验收':data.document.facts_version&&!dirty.includes('facts')?'产品资料已确认':'产品资料待核对'}</span><ModeControl source={data.item.site} mode={data.item.editor_mode} onChange={changeMode} disabled={busy||!canEdit}/>{tab!=='facts'&&<strong>{tab==='listing'?'文案编辑':'图需编辑'}</strong>}<div className="context-links">{tab!=='listing'&&<Button kind="text small" onClick={()=>changeTab('listing',selected)}>文案编辑 →</Button>}{tab!=='brief'&&<Button kind="text small" onClick={()=>changeTab('brief',selected)}>图需编辑 →</Button>}{data.document.listing_version&&<Button kind="text small" onClick={()=>changeTab('copyPublication',selected)}>文案刊登 →</Button>}{task&&<Button kind="text small" onClick={()=>changeTab('tasks',selected)}>制图任务 →</Button>}</div></div>:<div className="locked-content-bar"><Icon name="check"/>{publishing?'刊登内容与操作记录':'图需已确认 · 制作批次 '+task?.batch}</div>}
 
  </div><div className="editor-content">{editing?<>{selected&&!rows.some((r:any)=>r.id===selected)&&!listing.loading&&<div className="note-box neutral">当前商品不在本页，编辑内容已保留。<Button kind="text small" onClick={()=>{setQuery(data.item.code);setEditScope('all');setEditPage(1)}}>查找当前任务</Button><Button kind="text small" onClick={()=>changeTab('copyPublication',selected)}>查看刊登记录</Button></div>}{archived&&<p className="note-box neutral">本商品原流程图稿已验收，资料保留在全部任务中。需要重新编辑时，点击顶部“修改”选择对应内容。</p>}{(stage==='facts'||stage==='brief'&&!multi)&&lockBanner}{stage==='facts'&&factsPage()}{multi&&['listing','brief'].includes(stage)?<MarketEditor key={selected+':'+stage} kind={stage} factsDirty={dirty.includes('facts')} data={data} value={draft.market} onChange={(v:any)=>update('market',v)} canEdit={canEdit} busy={busy} provider={provider} setProvider={setProvider} providers={me.providers} generate={generate} copy={stage==='brief'?copyBrief:copyListingText}/>:stage==='listing'&&<><div className="section-head"><h2><Icon name="edit"/>Listing 文案编辑<Help text="手动填写或粘贴后可直接确认文案；使用AI生成前需先确认产品资料。"/></h2><a className="sop-link" href={import.meta.env.VITE_LISTING_SOP_URL||"./listing-sop.html"} target="_blank" rel="noreferrer"><Icon name="file"/>编辑 SOP</a></div>{!archived&&modelBar('listing')}<ListingView compact={archived} value={draft.listing} editable={canEdit} onChange={(k:string,v:any)=>part('listing',k,v)} copy={copyListingText} policy={data.listing_policy} review={matchingListingReview(draft.listing,data.jobs)} generate={generate} facts={draft.facts} keywords={draft.keywords} confirmed={!!data.document.facts_version}/><section className="submission-card"><div><h3>图片制作</h3><p className="subtext">{labels[task?.state]||'尚未提交图需'}</p></div><Button kind="soft" onClick={()=>changeTab('brief',selected)}>编辑图需 / 提交制作</Button></section></>}{stage==='brief'&&!multi&&<BriefPage archived={archived} brief={draft.brief} part={part} onChange={(value:any)=>update('brief',value)} item={data.item} locked={locked} busy={busy} canEdit={canEdit} copy={copyBrief} policy={data.brief_policy} save={save} confirmed={!!data.document.brief_version&&!dirty.includes('brief')} urgent={urgent} setUrgent={setUrgent} due={due} setDue={setDue} modelBar={!archived&&modelBar('brief')} publish={publishBrief}/>}
@@ -262,7 +290,11 @@ function App(){
  </section></div>}
  <footer className="page-foot"><span>亚马逊编辑工作台</span><span>{me.environment==='production'?'正式版 · 已连接生产表':'联调版 · 已连接测试表'}</span></footer>
  {factsOpen&&data&&!modal&&<Modal title="产品资料" wide className="shared-facts-modal" onClose={()=>setFactsOpen(false)} footer={<><Button onClick={()=>setFactsOpen(false)}>返回编辑</Button><Button disabled={busy||!canEdit||locked} onClick={()=>save('facts')}>保存草稿</Button><Button kind="primary" disabled={busy||!canEdit||locked} onClick={async()=>{if(await save('facts',true))setFactsOpen(false)}}>确认本品资料</Button></>}><ActionFeedback inside error={error} notice={notice} progress={progress} onClose={()=>setError('')}/>{lockBanner}{factsPage()}</Modal>}
- {modal&&data&&<Modal className={modal==='pairing'?'supplier-modal':''} title={removingSource?'移除基础商品':modal==='pairing'?'1688 商品规格选择':modal==='reopen'?'修改内容':modal==='sources'?'1688货源资料':modal==='competitors'?'竞品参考':modal==='keywords'?'关键词表':modal==='references'?'产品参考资料':modal==='history'?'版本记录':modal==='publication'?'登记刊登结果':modal==='confirmed'?'本批次确认内容':'对比并采用候选版本'} onClose={()=>{if(busy)return;if(modal==='pairing'&&pairDirty&&!confirm('有未保存的规格选择或链接，关闭将放弃修改。继续吗？'))return;setModal('')}} wide={modal==='pairing'||modal==='sources'||modal==='competitors'||modal.startsWith('job:')||modal.startsWith('market:')}>
+ {removedOpen&&canBrowseRemoved&&<RemovedItems onClose={()=>setRemovedOpen(false)} onRestored={onRestored} onView={viewRestored}/>}
+ {modal==='remove-item'&&data&&<RemoveItemDialog item={data.item} taskState={task?.state} dirty={dirty.length>0}
+  busy={busy} error={error} onDismissError={()=>setError('')}
+  onClose={()=>{setModal('');setError('')}} onRemove={removeCurrent}/>}
+ {modal&&modal!=='remove-item'&&data&&<Modal className={modal==='pairing'?'supplier-modal':''} title={removingSource?'移除基础商品':modal==='pairing'?'1688 商品规格选择':modal==='reopen'?'修改内容':modal==='sources'?'1688货源资料':modal==='competitors'?'竞品参考':modal==='keywords'?'关键词表':modal==='references'?'产品参考资料':modal==='history'?'版本记录':modal==='publication'?'登记刊登结果':modal==='confirmed'?'本批次确认内容':'对比并采用候选版本'} onClose={()=>{if(busy)return;if(modal==='pairing'&&pairDirty&&!confirm('有未保存的规格选择或链接，关闭将放弃修改。继续吗？'))return;setModal('')}} wide={modal==='pairing'||modal==='sources'||modal==='competitors'||modal.startsWith('job:')||modal.startsWith('market:')}>
  <ActionFeedback inside error={error} notice={notice} progress={progress} onClose={()=>{setError('');setNotice('')}}/><div inert={busy||undefined} aria-busy={busy}>
  {removingSource&&<><p>移除该基础商品及其 <strong>{supplierRemoval(draft.facts||{},removingSource).count}</strong> 条组成明细。</p><p className="subtext">其他基础商品及手动补充资料保留；移除后请核对实际包含物并重新确认产品资料。</p><div className="live-actions"><Button disabled={busy} onClick={()=>setModal('')}>取消</Button><Button kind="primary" disabled={busy||!canEdit||locked} onClick={()=>removeSupplier(removingSource.id)}>确认移除</Button></div></>}
  {modal==='reopen'&&<><p>选择本次要修改的内容，商品将回到待编辑。已刊登文案和历史制作版本保留。</p><div className="reopen-options">{[['listing','修改文案','修改后重新确认文案，制图继续进行。'],['brief','修改图需',locked?'将撤回未开工任务，修改后重新提交制作。':'修改后重新确认图需并提交制作。'],['facts','修改产品资料',locked?'将撤回未开工任务；资料、文案与图需均需重新确认。':'资料、文案与图需均需重新确认。']].map(([section,label,hint])=><button key={section} type="button" disabled={busy||!canManage||(section!=='listing'&&locked&&!['pool','waiting'].includes(task.state))} onClick={()=>reopen(section)}><strong>{label}</strong><span>{section!=='listing'&&locked&&!['pool','waiting'].includes(task.state)?'当前批次已开工，请完成制作与验收后再修改。':hint}</span></button>)}</div></>}

@@ -66,5 +66,6 @@ export function useWorkbenchPage(enabled:boolean,account:string,params:{path:str
   window.addEventListener('focus',wake);document.addEventListener('visibilitychange',wake);
   return()=>{stopped=true;controller.abort();clearInterval(timer);window.removeEventListener('focus',wake);document.removeEventListener('visibilitychange',wake)};
  },[key,enabled,missing]);
- return {page:result?.key===key?result.page:null,summary:summaryResult?.account===account?summaryResult.value:null,loading,error:error||summaryError,refresh,key};
+ function invalidate(){cache.current.clear();setResult(null)}
+ return {page:result?.key===key?result.page:null,summary:summaryResult?.account===account?summaryResult.value:null,loading,error:error||summaryError,refresh,invalidate,key};
 }

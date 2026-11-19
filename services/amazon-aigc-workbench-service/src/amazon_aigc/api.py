@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from psycopg import IntegrityError
 
-from . import __version__
+from . import __version__, work_item_removals
 from .asset_storage import StorageError, asset_path, publish_bytes
 from .auth import COOKIE, authenticate, new_session
 from .config import settings as load_settings
@@ -48,6 +48,7 @@ from .domain import (
     task_command,
     write_document,
 )
+from .feishu import FeishuGateway
 from .jobs import enqueue
 from .publication import withdraw_registration
 from .schemas import Command, DocumentWrite, JobRequest
@@ -69,6 +70,7 @@ class _DownloadResponse(FileResponse):
 def create_app(settings=None, db=None):
     s = settings or load_settings()
     db = db or Database(s.database_url)
+    removal_source = FeishuGateway(s)
     download_slots = BoundedSemaphore(2)
 
     @asynccontextmanager
@@ -303,6 +305,12 @@ def create_app(settings=None, db=None):
             result = thumbnail_rows(c, authenticate(c, request), item_id)
             return Response(json.dumps(result).encode(), media_type="application/json", headers={"Cache-Control": "private,no-store"})
 
+    @app.get("/api/workbench/removed-items")
+    def removed_items(request: Request, q: str = "", page: int = Query(1, ge=1, le=1000000)):
+        with db.connection() as c:
+            result = work_item_removals.removed_page(c, authenticate(c, request), s, q=q[:300], page=page)
+        return work_item_removals.with_source_status(result, removal_source)
+
     @app.get("/api/items/{item_id}")
     def item(item_id: UUID, request: Request, compact: bool=False):
         with db.connection() as c:
@@ -353,6 +361,8 @@ def create_app(settings=None, db=None):
             "withdraw-publication": withdraw_registration,
             "reopen-edit": reopen_edit,
             "remove-supplier": remove_supplier,
+            "remove": lambda c, user, item, revision, data: work_item_removals.remove(c, user, item, revision, data, s),
+            "restore": lambda c, user, item, revision, _data: work_item_removals.restore(c, user, item, revision, removal_source),
         }
         if action not in funcs:
             fail("未知操作", 404)
@@ -432,7 +442,7 @@ def create_app(settings=None, db=None):
     def upload(item_id: UUID, request: Request, file: Annotated[UploadFile, File()]):
         with db.connection() as c:
             user = authenticate(c, request)
-            item = get_item(c, user, item_id)
+            item = get_item(c, user, item_id, for_update=True)
             own = str(item["owner_id"]) == str(user["id"]) or "admin" in user["roles"]
             task = c.execute(
                 "SELECT 1 FROM artwork_tasks t JOIN content_documents d ON d.id=t.document_id WHERE d.work_item_id=%s AND t.assignee_id=%s AND (t.state IN ('working','revision') OR (cardinality(t.market_sites)>0 AND t.state='pending' AND EXISTS(SELECT 1 FROM artwork_task_markets m WHERE m.task_id=t.id AND m.state IN ('working','revision'))))",

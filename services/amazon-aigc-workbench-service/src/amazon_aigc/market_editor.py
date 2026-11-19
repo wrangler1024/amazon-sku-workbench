@@ -184,8 +184,8 @@ def confirm(c, user, item_id, revision, data):
     snapshot = {**common, "market_texts": values, "market_sites": selected, "shared_design": True}
     previous = c.execute("SELECT body,facts_version FROM content_versions WHERE id=%s", (plan["shared_version"],)).fetchone() if plan["shared_version"] else None
     if previous and previous["body"] == snapshot and previous["facts_version"] == doc["facts_version"]:
-        published = c.execute("SELECT 1 FROM market_submissions s JOIN artwork_tasks t ON t.id=s.task_id WHERE s.brief_version=%s AND t.state='withdrawn'", (plan["shared_version"],)).fetchone()
-        if published:
+        withdrawn = c.execute("SELECT 1 FROM market_submissions s LEFT JOIN artwork_tasks t ON t.id=s.task_id WHERE s.brief_version=%s AND (s.state='withdrawn' OR t.state='withdrawn')", (plan["shared_version"],)).fetchone()
+        if withdrawn:
             c.execute("UPDATE market_submissions SET state='queued',task_id=NULL WHERE brief_version=%s", (plan["shared_version"],))
             activate_pending(c, doc["id"])
             project(c, item_id)

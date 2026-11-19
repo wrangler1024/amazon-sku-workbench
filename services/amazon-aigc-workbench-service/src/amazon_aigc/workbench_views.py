@@ -33,6 +33,7 @@ def item_rows(c, user):
       LEFT JOIN LATERAL(SELECT r.* FROM image_receipts r JOIN artwork_deliveries xd ON xd.id=r.delivery_id JOIN artwork_tasks xt ON xt.id=xd.task_id WHERE xt.document_id=d.id AND r.invalidated_at IS NULL AND r.withdrawn_at IS NULL ORDER BY r.created_at DESC,r.id DESC LIMIT 1)ir ON true
       LEFT JOIN LATERAL(SELECT * FROM artwork_tasks WHERE document_id=d.id ORDER BY batch DESC LIMIT 1)t ON true
       LEFT JOIN artwork_deliveries ad ON ad.id=t.current_delivery_id
+      WHERE w.removed_at IS NULL
       ORDER BY w.updated_at DESC,w.id
     """).fetchall()
     from .market_editor import editing, plan_detail

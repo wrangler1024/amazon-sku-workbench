@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.0 — 2026-11-19
+
+Editor 0.25.0 and API 0.28.0 let supervisors remove and restore products in their groups, with administrators able to manage all groups. The header menu opens a search of removed products and their audit details. Removal hides the product from active queues and preserves existing drafts, confirmed versions, assets and source bindings. Unstarted artwork is withdrawn. Restoration checks the current approval in the bound Base record. SQL 021 adds reversible removal state.
+
 ## 0.8.2 — 2026-11-19
 
 The 0.27.2 Feishu sync worker runs source import and Base writeback in independent lanes. Slow writebacks no longer delay the next search for newly approved SKUs. SKU records repeated across pages are deduplicated, and a handover is checked by record ID before an absent list row is treated as deleted.

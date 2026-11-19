@@ -24,7 +24,7 @@ def serial(value):
 
 def public_item(item, *, include_sources=False):
     """Keep the immutable review snapshot private; expose only editor inputs."""
-    result = {key: value for key, value in item.items() if key != "review_snapshot"}
+    result = {key: value for key, value in item.items() if key not in ("review_snapshot", "removed_by", "removal_reason")}
     snapshot = item.get("review_snapshot") or {}
     result["task_number"] = value(snapshot.get("记录序号")).strip()
     if include_sources:
@@ -96,14 +96,22 @@ def can_read(c, user, item):
     return False
 
 
-def get_item(c, user, item_id, write=False):
-    item = c.execute("SELECT * FROM work_items WHERE id=%s", (item_id,)).fetchone()
+def require_active_item(item):
+    if item["removed_at"]:
+        fail("商品已移出工作台，请刷新列表")
+
+
+def get_item(c, user, item_id, write=False, *, for_update=False):
+    locking = " FOR UPDATE" if write or for_update else ""
+    item = c.execute("SELECT * FROM work_items WHERE id=%s" + locking, (item_id,)).fetchone()
     if not item or not can_read(c, user, item):
         fail("记录不存在或无访问权限", 404)
     if write and user.get("read_only_preview"):
         fail("管理员只读预览不允许修改", 403)
     if write and not (is_admin(user) or str(item["owner_id"]) == str(user["id"])):
         fail("仅内容负责人可修改", 403)
+    if locking:
+        require_active_item(item)
     if write and item["review_status"] != "审核通过":
         fail("商品尚未通过评审")
     return item
@@ -181,6 +189,7 @@ def editing_status(doc, task=None):
 
 def detail(c, user, item_id, compact=False):
     item = get_item(c, user, item_id)
+    require_active_item(item)
     doc = c.execute("SELECT * FROM content_documents WHERE work_item_id=%s", (item_id,)).fetchone()
     versions = c.execute(
         ("SELECT * FROM content_versions WHERE document_id=%s AND (id=ANY(%s) OR id IN (SELECT brief_version FROM artwork_tasks WHERE document_id=%s ORDER BY batch DESC LIMIT 1)) ORDER BY created_at DESC" if compact else "SELECT * FROM content_versions WHERE document_id=%s ORDER BY created_at DESC"),
@@ -486,6 +495,11 @@ def remove_supplier(c, user, item_id, revision, data):
     return detail(c, user, item_id)
 
 
+def withdraw_unstarted_artwork(c, item_id, user, task, reason):
+    c.execute("UPDATE artwork_tasks SET state='withdrawn',revision=revision+1 WHERE id=%s", (task["id"],))
+    event(c, item_id, user, "artwork.withdraw", {"task_id": task["id"], "reason": reason})
+
+
 def reopen_edit(c, user, item_id, revision, data):
     """Reopen current confirmation pointers; immutable versions remain usable."""
     section = data.get("section")
@@ -502,8 +516,7 @@ def reopen_edit(c, user, item_id, revision, data):
     if section != "listing" and active:
         if active["state"] not in ("pool", "waiting"):
             fail("当前批次已开工，请完成制作与验收后再修改产品资料或图需；文案可单独修改")
-        c.execute("UPDATE artwork_tasks SET state='withdrawn',revision=revision+1 WHERE id=%s", (active["id"],))
-        event(c, item_id, user, "artwork.withdraw", {"task_id": active["id"], "reason": "发起内容修改"})
+        withdraw_unstarted_artwork(c, item_id, user, active, "发起内容修改")
     fields = ["facts_version", "listing_version", "brief_version"] if section == "facts" else [section + "_version"]
     latest = active or c.execute(
         "SELECT * FROM artwork_tasks WHERE document_id=%s ORDER BY batch DESC LIMIT 1", (doc["id"],)
@@ -571,7 +584,7 @@ def task_command(c, user, task_id, action, revision, data):
     ).fetchone()
     if not t:
         fail("任务不存在", 404)
-    item = get_item(c, user, t["work_item_id"])
+    item = get_item(c, user, t["work_item_id"], for_update=True)
     if t["market_sites"]:
         from .market_artwork import CHILD_ACTIONS
         from .market_artwork import command as market_command

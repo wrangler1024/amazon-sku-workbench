@@ -365,6 +365,20 @@ class FeishuGateway:
             return {"record_id": data["record_id"], **data["fields"]}
         return next((r for r in self.records(self.s.sku_table_id) if r["record_id"] == record_id), None)
 
+    def sku_records_by_id(self, record_ids):
+        """Return the records read and the IDs confirmed absent; forbidden IDs are unknown."""
+        if self.s.feishu_mode == "cli":
+            records = {r["record_id"]: r for r in self.records(self.s.sku_table_id) if r["record_id"] in record_ids}
+            return records, set(record_ids) - records.keys()
+        data = self.request(
+            "POST",
+            f"/bitable/v1/apps/{self.s.base_id}/tables/{self.s.sku_table_id}/records/batch_get",
+            json={"record_ids": sorted(record_ids)},
+            timeout=6,
+        )
+        records = {r["record_id"]: {**r["fields"], "record_id": r["record_id"]} for r in data.get("records") or []}
+        return records, set(data.get("absent_record_ids") or [])
+
     def product_image(self, attachment, max_bytes=20_000_000):
         """Read a pinned Base attachment without exposing credentials or temporary URLs."""
         token = attachment.get("file_token", "")

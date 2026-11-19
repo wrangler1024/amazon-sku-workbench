@@ -1,0 +1,84 @@
+.workbench-global-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 8px;
+  margin: 10px 0 0;
+}
+.workbench-status .workbench-global-actions .ghost-button { margin: 0; }
+.workbench-status .more-button {
+  width: 44px;
+  padding-inline: 0;
+  height: 100%;
+  font-size: 19px;
+  letter-spacing: 2px;
+}
+.workbench-overflow { position: relative; }
+.workbench-overflow-panel {
+  position: absolute;
+  z-index: 15;
+  right: 0;
+  top: calc(100% + 6px);
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 8px 22px #152c2226;
+  white-space: nowrap;
+}
+.workbench-overflow-panel > button {
+  display: block;
+  width: 100%;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+}
+.workbench-overflow-panel > button:is(:hover,:focus-visible) { background: var(--accent-soft); }
+.removed-items-modal.live-wide-modal { width: min(920px, calc(100vw - 28px)); }
+.removed-items-toolbar,.item-restored {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.removed-items-toolbar input { flex: 1 1 210px; min-width: 0; }
+.removed-items-scroll {
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.removed-items-table {
+  width: 100%;
+  min-width: 570px;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+.removed-items-table th,.removed-items-table td {
+  padding: 12px;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+.removed-items-table th { color: var(--ink-muted); background: var(--surface-tint); }
+.removed-items-table tr:last-child td { border-bottom: 0; }
+.removed-items-table td:first-child { width: 30%; }
+.removed-items-table td:nth-child(3) { min-width: 135px; }
+.removed-items-table td:last-child { min-width: 116px; }
+.removed-items-table .subtext { display: block; margin-top: 4px; }
+.removed-reason { white-space: pre-wrap; overflow-wrap: anywhere; }
+.restore-block { max-width: 170px; }
+.removed-items-empty { padding: 28px 10px; text-align: center; }
+.item-restored {
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.item-restored > span { display: inline-flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.item-removal-content { display: grid; gap: 10px; }
+.item-removal-content > p { margin: 0; }
