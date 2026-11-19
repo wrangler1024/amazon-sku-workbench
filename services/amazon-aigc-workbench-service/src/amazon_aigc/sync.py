@@ -7,7 +7,7 @@ from uuid import uuid4
 import httpx
 from psycopg.types.json import Jsonb
 
-from .feishu import SkuScanError, value
+from .feishu import FeishuApiError, SkuScanError, value
 from .product_images import cache_product_images
 
 
@@ -510,6 +510,15 @@ def process_owner_handovers(db, gateway, rows, submitter_ids=None):
         if not log:
             continue
         row = by_record.get(log["record_id"])
+        if row is None:
+            # Concurrent Base edits can move a row across a paging boundary.
+            try:
+                row = gateway.record(log["record_id"])
+            except FeishuApiError as exc:
+                if exc.code != 1254043:
+                    continue
+            except httpx.HTTPError:
+                continue
         old_person = None
         new_person = None
         error = ""

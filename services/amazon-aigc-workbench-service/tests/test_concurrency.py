@@ -110,6 +110,26 @@ def test_worker_lane_survives_error_and_drains_on_stop():
         serve(once, 9, stop)
 
 
+def test_import_continues_while_writeback_is_waiting():
+    stop = threading.Event()
+    writing = threading.Event()
+    imported = threading.Event()
+
+    def import_once():
+        if writing.wait(3):
+            imported.set()
+        stop.set()
+        return False
+
+    def writeback():
+        writing.set()
+        stop.wait(3)
+        return False
+
+    serve(import_once, 1, stop, poll_seconds=0.001, alongside=writeback)
+    assert imported.is_set()
+
+
 def test_two_source_jobs_collect_concurrently_without_mixing_snapshots(db, setup, monkeypatch):
     users, item, _ = setup
     barrier = threading.Barrier(2)

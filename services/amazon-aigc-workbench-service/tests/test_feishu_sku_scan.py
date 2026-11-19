@@ -43,3 +43,25 @@ def test_sku_scan_retries_the_failed_page(monkeypatch, recovers):
             with pytest.raises(SkuScanError, match="ReadTimeout"):
                 next(pages)
             assert cursors == [None, "page-2", "page-2", "page-2"]
+
+
+@pytest.mark.parametrize("total", [2, 3])
+def test_sku_scan_commits_distinct_rows_when_pagination_shifts(total):
+    def request(req):
+        records = ["recRepeated", "recNext"] if req.url.params.get("page_token") else ["recRepeated"]
+        return httpx.Response(200, json={"code": 0, "data": {
+            "items": [{"record_id": record, "fields": {}} for record in records],
+            "has_more": len(records) == 1, "page_token": "next", "total": total,
+        }})
+
+    with httpx.Client(transport=httpx.MockTransport(request)) as client:
+        gateway = FeishuGateway(Settings(database_url="postgresql://localhost/test", feishu_mode="openapi"), client)
+        gateway.token, gateway.expires = "synthetic", float("inf")
+        pages = gateway.sku_record_pages()
+        assert next(pages) == [{"record_id": "recRepeated"}]
+        assert next(pages) == [{"record_id": "recNext"}]
+        if total == 2:
+            assert not list(pages)
+        else:
+            with pytest.raises(SkuScanError, match="changed while paging"):
+                next(pages)

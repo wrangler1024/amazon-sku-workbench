@@ -211,7 +211,7 @@ class FeishuGateway:
             for record in data["items"]:
                 record_id = record["record_id"]
                 if record_id in seen_records:
-                    raise SkuScanError("Feishu pagination repeated a SKU")
+                    continue
                 seen_records.add(record_id)
                 row = {"record_id": record_id, **record["fields"]}
                 if record.get("created_by") and not row.get("创建人"):
@@ -220,6 +220,9 @@ class FeishuGateway:
             yield rows
 
             if not data.get("has_more"):
+                total = data.get("total")
+                if isinstance(total, int) and len(seen_records) < total:
+                    raise SkuScanError("Feishu SKU set changed while paging")
                 return
             token = data.get("page_token")
             if not token or token in seen_pages:

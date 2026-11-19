@@ -271,8 +271,9 @@ def test_transferred_record_is_not_evidence_for_its_creator():
 
 def test_earlier_page_commits_before_later_page_times_out(db, setup, tmp_path):
     from amazon_aigc.feishu import SkuScanError
+    from amazon_aigc.workbench_query import workbench_page
 
-    _, item, record_id, old_open, old_union, _, new_union = prepare(db, setup)
+    users, item, record_id, old_open, old_union, _, new_union = prepare(db, setup)
     original = row(record_id, old_union, old_open)
     gateway = Gateway(settings(tmp_path), [original], personnel(new_union))
     import_records(db, gateway)
@@ -281,6 +282,7 @@ def test_earlier_page_commits_before_later_page_times_out(db, setup, tmp_path):
 
     new_id = "rec-new-" + item.hex[:12]
     new_record = row(new_id, old_union, old_open)
+    new_record["选品SKU"] = "PAGED-IMPORT-SKU"
 
     def interrupted_pages():
         yield [new_record]
@@ -289,6 +291,8 @@ def test_earlier_page_commits_before_later_page_times_out(db, setup, tmp_path):
                 "SELECT 1 FROM external_bindings b JOIN content_documents d USING(work_item_id) WHERE b.record_id=%s",
                 (new_id,),
             ).fetchone()
+            result = workbench_page(c, users["operator"], tab="facts", q="PAGED-IMPORT-SKU")
+            assert result["total"] == 1 and result["items"][0]["code"] == "PAGED-IMPORT-SKU"
         raise SkuScanError("synthetic late page timeout")
 
     first = import_records(db, gateway, pages=interrupted_pages())
@@ -316,7 +320,7 @@ def test_failed_handover_keeps_owner_until_confirmed_base_readback(db, setup, tm
     proof["创建人"] = proof["创建人"][0]
     gateway.rows.append(proof)
     original.update({"提交运营ID": new_open, "运营小组": ["一部二组"], "审批小组": ["一部二组"]})
-    assert import_records(db, gateway)["owner_handovers"]["succeeded"] == 1
+    assert import_records(db, gateway, pages=[[proof]])["owner_handovers"]["succeeded"] == 1
     assert not gateway.updated
     assert gateway.logs["log-1"]["交接状态"] == "成功"
     with db.connection() as c:

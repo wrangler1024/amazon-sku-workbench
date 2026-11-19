@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.2 — 2026-11-19
+
+The 0.27.2 Feishu sync worker runs source import and Base writeback in independent lanes. Slow writebacks no longer delay the next search for newly approved SKUs. SKU records repeated across pages are deduplicated, and a handover is checked by record ID before an absent list row is treated as deleted.
+
 ## 0.8.1 — 2026-11-19
 
 The 0.27.1 Feishu sync worker reads recent approvals first and commits each page independently. Transient read failures retry the same page. Incomplete scans retain committed items and continue processing the writeback queue. Handover resolves the Base submitter ID from self-owned records with either creator format, and a failed handover keeps the current workbench owner until the Base fields can be verified.

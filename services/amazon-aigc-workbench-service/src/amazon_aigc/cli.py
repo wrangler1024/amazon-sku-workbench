@@ -4,6 +4,7 @@ import json
 import signal
 import threading
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 import httpx
@@ -116,6 +117,12 @@ def main():
         for signum in (signal.SIGTERM, signal.SIGINT):
             signal.signal(signum, lambda *_: stop.set())
 
+        def writeback():
+            started = monotonic()
+            synced = sync_outbox(db, gateway)
+            print(json.dumps({"synced": synced, "elapsed_seconds": round(monotonic() - started, 2)}), flush=True)
+            return False
+
         def once():
             if args.kind == "images":
                 from .product_images import cache_missing_product_images
@@ -135,9 +142,9 @@ def main():
             if args.kind == "sync":
                 if not s.personnel_table_id:
                     refresh_identities(db, gateway)
+                started = monotonic()
                 result = import_records(db, gateway, pages=gateway.sku_record_pages())
-                print(json.dumps({"import": result}), flush=True)
-                print(json.dumps({"synced": sync_outbox(db, gateway)}), flush=True)
+                print(json.dumps({"import": result, "elapsed_seconds": round(monotonic() - started, 2)}), flush=True)
                 return False
             return run_job(db, s, args.kind)
 
@@ -146,12 +153,19 @@ def main():
                 gateway.client = client
             if args.once:
                 once()
+                if args.kind == "sync":
+                    writeback()
             else:
-                concurrency = {"model": s.model_concurrency, "source": s.source_concurrency, "sync": 1, "notify": 1, "roles": 1, "images": 1}[
-                    args.kind
-                ]
+                concurrency = {
+                    "model": s.model_concurrency, "source": s.source_concurrency,
+                    "sync": 1, "notify": 1, "roles": 1, "images": 1,
+                }[args.kind]
                 print(json.dumps({"worker": args.kind, "concurrency": concurrency}), flush=True)
-                serve(once, concurrency, stop, poll_seconds=30 if args.kind in ("sync", "roles") else 10 if args.kind == "images" else 1)
+                serve(
+                    once, concurrency, stop,
+                    poll_seconds=30 if args.kind in ("sync", "roles") else 10 if args.kind == "images" else 1,
+                    alongside=writeback if args.kind == "sync" else None,
+                )
         db.close()
     elif args.command == "export":
         out = Path(args.output)

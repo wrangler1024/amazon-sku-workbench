@@ -1,5 +1,5 @@
 {
-  "bundle": "0.8.1",
+  "bundle": "0.8.2",
   "components": {
     "review": {
       "version": "0.74.0",
@@ -12,9 +12,9 @@
       "tag": "editor/v0.24.0"
     },
     "api": {
-      "version": "0.27.1",
+      "version": "0.27.2",
       "path": "services/amazon-aigc-workbench-service",
-      "tag": "api/v0.27.1"
+      "tag": "api/v0.27.2"
     },
     "fbacc": {
       "version": "0.3.1",
@@ -31,7 +31,7 @@
   },
   "compatibility": {
     "editor": "0.24.0",
-    "api": "0.27.1",
+    "api": "0.27.2",
     "database_migration": "020_market_editor.sql"
   }
 }
