@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.1 — 2026-11-19
+
+The 0.27.1 Feishu sync worker reads recent approvals first and commits each page independently. Transient read failures retry the same page. Incomplete scans retain committed items and continue processing the writeback queue. Handover resolves the Base submitter ID from self-owned records with either creator format, and a failed handover keeps the current workbench owner until the Base fields can be verified.
+
 ## 0.8.0 — 2026-11-17
 
 API 0.27.0 adds bounded temporary ZIP downloads with cleanup on disconnect and supports private COS originals with pinned object versions, full SHA-256 publication/read-back checks and a recoverable local cache. Asset identities, authorization and historical delivery ZIP contents remain stable. COS configuration is optional and external to the repository; existing local deployments remain supported. SQL 020 and both frontends are unchanged.

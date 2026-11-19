@@ -40,6 +40,16 @@ HANDOVER_LOG_FIELDS = {
 }
 
 
+class FeishuApiError(RuntimeError):
+    def __init__(self, code):
+        super().__init__(f"Feishu request failed: {code}")
+        self.code = code
+
+
+class SkuScanError(RuntimeError):
+    """A read failed after zero or more complete pages were returned."""
+
+
 class FeishuGateway:
     def __init__(self, settings, client=None):
         self.s = settings
@@ -103,7 +113,7 @@ class FeishuGateway:
         r.raise_for_status()
         data = r.json()
         if data.get("code") != 0:
-            raise RuntimeError("Feishu request failed: " + str(data.get("code")))
+            raise FeishuApiError(data.get("code"))
         return data["data"]
 
     def records(self, table_id, fields=None):
@@ -163,6 +173,75 @@ class FeishuGateway:
             if not data.get("has_more"):
                 return rows
             page = data["page_token"]
+
+    def sku_record_pages(self):
+        """Read independent pages, starting with recent approvals."""
+        if self.s.feishu_mode == "cli":
+            yield self.records(self.s.sku_table_id)
+            return
+
+        path = f"/bitable/v1/apps/{self.s.base_id}/tables/{self.s.sku_table_id}/records/search"
+        query = {
+            "automatic_fields": True,
+            "sort": [
+                {"field_name": "首次审核通过时间", "desc": True},
+                {"field_name": "记录序号", "desc": True},
+            ],
+        }
+        params = {"page_size": 150, "user_id_type": "union_id"}
+        seen_pages, seen_records = set(), set()
+        while True:
+            try:
+                data = self._sku_page(path, params, query)
+            except FeishuApiError as exc:
+                if exc.code != 1254045 or seen_pages:
+                    raise SkuScanError(f"Feishu code {exc.code}") from exc
+                # Older Base schemas may lack one of the ordering fields.
+                query.pop("sort")
+                try:
+                    data = self._sku_page(path, params, query)
+                except (httpx.HTTPError, FeishuApiError) as fallback:
+                    raise SkuScanError(type(fallback).__name__) from fallback
+            except httpx.HTTPError as exc:
+                raise SkuScanError(type(exc).__name__) from exc
+
+            if not isinstance(data.get("items"), list):
+                raise SkuScanError("Feishu response omitted SKU rows")
+            rows = []
+            for record in data["items"]:
+                record_id = record["record_id"]
+                if record_id in seen_records:
+                    raise SkuScanError("Feishu pagination repeated a SKU")
+                seen_records.add(record_id)
+                row = {"record_id": record_id, **record["fields"]}
+                if record.get("created_by") and not row.get("创建人"):
+                    row["创建人"] = record["created_by"]
+                rows.append(row)
+            yield rows
+
+            if not data.get("has_more"):
+                return
+            token = data.get("page_token")
+            if not token or token in seen_pages:
+                raise SkuScanError("Feishu pagination did not advance")
+            seen_pages.add(token)
+            params["page_token"] = token
+
+    def _sku_page(self, path, params, query):
+        # The search endpoint uses POST but only reads. Reuse its cursor on retry.
+        for attempt in range(3):
+            try:
+                return self.request("POST", path, params=params, json=query, timeout=15)
+            except (httpx.TransportError, httpx.HTTPStatusError, FeishuApiError) as exc:
+                if isinstance(exc, httpx.HTTPStatusError):
+                    retryable = exc.response.status_code in (429, 500, 502, 503, 504)
+                elif isinstance(exc, FeishuApiError):
+                    retryable = exc.code in (1254290, 1254607)
+                else:
+                    retryable = True
+                if not retryable or attempt == 2:
+                    raise
+                time.sleep(attempt + 1)
 
     def update(self, record_id, fields):
         allowed = {

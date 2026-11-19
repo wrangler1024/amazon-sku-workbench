@@ -7,27 +7,8 @@ from uuid import uuid4
 import httpx
 from psycopg.types.json import Jsonb
 
-from .feishu import value
+from .feishu import SkuScanError, value
 from .product_images import cache_product_images
-
-FIELDS = [
-    "选品SKU",
-    "中文品名",
-    "产品图片",
-    "英文品名",
-    "目标站点",
-    "提交运营",
-    "提交运营ID",
-    "运营小组",
-    "审核状态",
-    "1688链接",
-    "参考链接",
-    "参考竞品ASIN",
-    "制图需求说明",
-    "编辑资料",
-    "刊登状态",
-    "制图加急",
-]
 
 
 def supplier_urls(row):
@@ -143,20 +124,60 @@ def _queue_owner_handover(c, gateway, row, previous, subject, name, work_item_id
     )
 
 
-def import_records(db, gateway):
-    rows = gateway.records(gateway.s.sku_table_id)
-    submitter_ids = _submitter_id_directory(rows)
-    count = 0
+def import_records(db, gateway, *, pages=None):
+    owner_rows = []
     images = []
+    count = created = page_count = 0
     batch_id = uuid4()
+    error = None
+    owner_handovers = {"processed": 0, "succeeded": 0, "failed": 0}
     with db.connection() as c:
-        c.execute("SELECT pg_advisory_xact_lock(58017003)")
+        c.execute("SELECT pg_advisory_lock(58017003)")
+        c.commit()
+        try:
+            if pages is None:
+                pages = (gateway.records(gateway.s.sku_table_id),)
+            for rows in pages:
+                linked, new_items, page_images = _import_page(c, gateway, rows, batch_id)
+                count += linked
+                created += new_items
+                page_count += 1
+                images.extend(page_images)
+                owner_rows.extend(
+                    {k: row[k] for k in ("record_id", "创建人", "提交运营", "提交运营ID") if k in row}
+                    for row in rows
+                )
+        except SkuScanError as exc:
+            # Committed pages remain usable. Incomplete reads cannot prove deletion.
+            error = str(exc)
+        else:
+            owner_handovers = process_owner_handovers(db, gateway, owner_rows)
+        finally:
+            c.execute("SELECT pg_advisory_unlock(58017003)")
+    return {
+        "read": len(owner_rows),
+        "pages": page_count,
+        "complete": error is None,
+        "error": error,
+        "linked": count,
+        "created": created,
+        "owner_handovers": owner_handovers,
+        "thumbnails": cache_product_images(db, gateway, images),
+    }
+
+
+def _import_page(c, gateway, rows, batch_id):
+    count = created = 0
+    images = []
+    with c.transaction():
         for row in rows:
             legacy = c.execute("SELECT cohort FROM legacy_migration_records WHERE base_id=%s AND table_id=%s AND record_id=%s", (gateway.s.base_id, gateway.s.sku_table_id, row["record_id"])).fetchone()
             if legacy and legacy["cohort"] == "history":
                 continue
             b = c.execute(
-                "SELECT work_item_id FROM external_bindings WHERE provider=%s AND tenant=%s AND environment=%s AND base_id=%s AND table_id=%s AND record_id=%s",
+                "SELECT b.work_item_id, w.source_revision, w.owner_id, w.group_name, w.editor_mode "
+                "FROM external_bindings b JOIN work_items w ON w.id=b.work_item_id "
+                "WHERE b.provider=%s AND b.tenant=%s AND b.environment=%s AND b.base_id=%s AND b.table_id=%s AND b.record_id=%s",
                 (
                     "feishu",
                     gateway.s.tenant,
@@ -210,7 +231,18 @@ def import_records(db, gateway):
             item_id = b["work_item_id"] if b else uuid4()
             fingerprint = hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             group = value(row.get("运营小组")) or ident["groups"][0]
+            owner_id = ident["id"]
+            if b and (b["owner_id"] != owner_id or b["group_name"] != group):
+                pending = c.execute(
+                    "SELECT state,new_owner_subject FROM owner_handover_logs "
+                    "WHERE base_id=%s AND table_id=%s AND record_id=%s ORDER BY created_at DESC,id DESC LIMIT 1",
+                    (gateway.s.base_id, gateway.s.sku_table_id, row["record_id"]),
+                ).fetchone()
+                if pending and pending["state"] in ("pending", "failed") and pending["new_owner_subject"] == subject:
+                    # The Base write must succeed before handing over the work item.
+                    owner_id, group = b["owner_id"], b["group_name"]
             if not b:
+                created += 1
                 c.execute(
                     "INSERT INTO work_items(id,environment,site,code,name,owner_id,group_name,review_status,review_snapshot,source_revision) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                     (
@@ -267,52 +299,28 @@ def import_records(db, gateway):
                     "INSERT INTO content_documents(id,work_item_id,body) VALUES(%s,%s,%s)",
                     (uuid4(), item_id, Jsonb(body)),
                 )
-            elif owner_changed:
+            elif (
+                b["source_revision"] != fingerprint
+                or b["owner_id"] != owner_id
+                or b["group_name"] != group
+                or (site not in ("DE", "FR", "ES") and b["editor_mode"] != "single")
+            ):
                 c.execute(
-                    "UPDATE work_items SET editor_mode=CASE WHEN %s IN ('DE','FR','ES') THEN editor_mode ELSE 'single' END,name=%s,code=%s,site=%s,review_status=%s,source_revision=%s,"
+                    "UPDATE work_items SET editor_mode=CASE WHEN %s IN ('DE','FR','ES') THEN editor_mode ELSE 'single' END,"
+                    "name=%s,code=%s,site=%s,owner_id=%s,group_name=%s,review_status=%s,source_revision=%s,"
                     "review_snapshot=%s,updated_at=now() WHERE id=%s",
-                    (
-                        site,
-                        name,
-                        value(row.get("选品SKU")),
-                        site,
-                        status,
-                        fingerprint,
-                        Jsonb(row),
-                        item_id,
-                    ),
+                    (site, name, value(row.get("选品SKU")), site, owner_id, group, status, fingerprint, Jsonb(row), item_id),
                 )
-            else:
+            # Existing source evidence and confirmed documents are retained.
+            if not b or b["source_revision"] != fingerprint:
                 c.execute(
-                    "UPDATE work_items SET editor_mode=CASE WHEN %s IN ('DE','FR','ES') THEN editor_mode ELSE 'single' END,name=%s,code=%s,site=%s,owner_id=%s,group_name=%s,review_status=%s,source_revision=%s,review_snapshot=%s,updated_at=now() WHERE id=%s",
-                    (
-                        site,
-                        name,
-                        value(row.get("选品SKU")),
-                        site,
-                        ident["id"],
-                        group,
-                        status,
-                        fingerprint,
-                        Jsonb(row),
-                        item_id,
-                    ),
+                    "INSERT INTO review_snapshots(id,work_item_id,fingerprint,body) VALUES(%s,%s,%s,%s) "
+                    "ON CONFLICT(work_item_id,fingerprint) DO NOTHING",
+                    (uuid4(), item_id, fingerprint, Jsonb(row)),
                 )
-            # Keep immutable review/source evidence; never overwrite confirmed product facts.
-            c.execute(
-                "INSERT INTO review_snapshots(id,work_item_id,fingerprint,body) VALUES(%s,%s,%s,%s) ON CONFLICT(work_item_id,fingerprint) DO NOTHING",
-                (uuid4(), item_id, fingerprint, Jsonb(row)),
-            )
             count += 1
-            images.append((item_id, ident["id"], row.get("产品图片")))
-    owner_handovers = process_owner_handovers(db, gateway, rows, submitter_ids)
-    thumbnails = cache_product_images(db, gateway, images)
-    return {
-        "read": len(rows),
-        "linked": count,
-        "owner_handovers": owner_handovers,
-        "thumbnails": thumbnails,
-    }
+            images.append((item_id, owner_id, row.get("产品图片")))
+    return count, created, images
 
 
 def _when(value, gateway):
@@ -357,20 +365,28 @@ def _person_identity(c, tenant, subject):
 
 
 def _submitter_id_directory(rows):
-    counts = {}
+    # Feishu returns creator as an object on list records and as a list on search.
+    # Only self-owned records are evidence: a transferred SKU retains its creator.
+    candidates = {}
+    subjects = {}
     for row in rows:
-        creators = row.get("创建人") or []
-        if not isinstance(creators, list) or not creators or not isinstance(creators[0], dict):
+        creator = row.get("创建人")
+        if isinstance(creator, list):
+            creator = creator[0] if creator else None
+        if not isinstance(creator, dict):
             continue
-        creator_id = value(creators[0].get("id"))
+        creator_id = creator.get("id")
         submitter_id = value(row.get("提交运营ID")).strip()
-        if creator_id and submitter_id:
-            counts.setdefault(creator_id, {}).setdefault(submitter_id, 0)
-            counts[creator_id][submitter_id] += 1
-    return {
-        creator_id: max(values, key=values.get)
-        for creator_id, values in counts.items()
-    }
+        if creator_id and creator_id == owner_identity(row)[0] and submitter_id:
+            candidates.setdefault(creator_id, set()).add(submitter_id)
+            subjects.setdefault(submitter_id, set()).add(creator_id)
+    result = {}
+    for creator_id, submitter_ids in candidates.items():
+        if len(submitter_ids) == 1:
+            submitter_id = next(iter(submitter_ids))
+            if len(subjects[submitter_id]) == 1:
+                result[creator_id] = submitter_id
+    return result
 
 
 def _resolve_owner(c, gateway, subject, roster, submitter_ids):
@@ -390,6 +406,9 @@ def _resolve_owner(c, gateway, subject, roster, submitter_ids):
     person["submitter_id"] = submitter_ids.get(subject) or submitter_ids.get(person["open_id"])
     if not person["submitter_id"]:
         raise RuntimeError("缺少该运营的Base应用身份映射，请先让本人保存一条选品草稿")
+    registered = _identity(c, gateway.s.tenant, person["submitter_id"])
+    if registered and registered["id"] != person["user_id"]:
+        raise RuntimeError("Base应用身份映射与工作台人员不一致")
     return person
 
 
@@ -522,8 +541,15 @@ def process_owner_handovers(db, gateway, rows, submitter_ids=None):
                         "运营小组": new_person["group"],
                         "审批小组": new_person["group"],
                     }
-                    gateway.update(log["record_id"], fields)
-                    verify_projection(gateway.record(log["record_id"]), fields)
+                    live = gateway.record(log["record_id"])
+                    if not live or owner_identity(live)[0] != log["new_owner_subject"]:
+                        raise RuntimeError("提交运营已变更，等待下一轮读取")
+                    if any(value(live.get(key)) != expected for key, expected in fields.items()):
+                        gateway.update(log["record_id"], fields)
+                        live = gateway.record(log["record_id"])
+                        if not live or owner_identity(live)[0] != log["new_owner_subject"]:
+                            raise RuntimeError("提交运营已变更，等待下一轮读取")
+                    verify_projection(live, fields)
                     base_state = "succeeded"
                 except Exception as exc:  # noqa: BLE001 -- persist a sanitized failure and retry
                     base_state = "failed"

@@ -253,3 +253,71 @@ def test_owner_change_without_base_app_mapping_fails_closed(db, setup, tmp_path)
         log = c.execute("SELECT * FROM owner_handover_logs WHERE record_id=%s", (record_id,)).fetchone()
     assert work["owner_id"] == users["operator"]["id"]
     assert "Base应用身份映射" in log["error"]
+
+
+def test_transferred_record_is_not_evidence_for_its_creator():
+    from amazon_aigc.sync import _submitter_id_directory
+
+    original = row("rec-original", "on_first", "ou_first")
+    original["创建人"] = original["创建人"][0]
+    handed_over = row("rec-handover", "on_second", "ou_second", creator="on_first")
+    self_owned = row("rec-self", "on_second", "ou_second")
+    assert _submitter_id_directory([original, handed_over, self_owned]) == {
+        "on_first": "ou_first", "on_second": "ou_second"
+    }
+    ambiguous = row("rec-ambiguous", "on_third", "ou_second")
+    assert _submitter_id_directory([original, self_owned, ambiguous]) == {"on_first": "ou_first"}
+
+
+def test_earlier_page_commits_before_later_page_times_out(db, setup, tmp_path):
+    from amazon_aigc.feishu import SkuScanError
+
+    _, item, record_id, old_open, old_union, _, new_union = prepare(db, setup)
+    original = row(record_id, old_union, old_open)
+    gateway = Gateway(settings(tmp_path), [original], personnel(new_union))
+    import_records(db, gateway)
+    original["提交运营"] = [{"id": new_union, "name": "新运营"}]
+    assert import_records(db, gateway)["owner_handovers"]["failed"] == 1
+
+    new_id = "rec-new-" + item.hex[:12]
+    new_record = row(new_id, old_union, old_open)
+
+    def interrupted_pages():
+        yield [new_record]
+        with db.connection() as c:
+            assert c.execute(
+                "SELECT 1 FROM external_bindings b JOIN content_documents d USING(work_item_id) WHERE b.record_id=%s",
+                (new_id,),
+            ).fetchone()
+        raise SkuScanError("synthetic late page timeout")
+
+    first = import_records(db, gateway, pages=interrupted_pages())
+    second = import_records(db, gateway, pages=interrupted_pages())
+    assert not first["complete"] and first["read"] == 1 and first["created"] == 1
+    assert second["created"] == 0 and second["owner_handovers"]["processed"] == 0
+    with db.connection() as c:
+        log = c.execute("SELECT state,attempts FROM owner_handover_logs WHERE record_id=%s", (record_id,)).fetchone()
+    assert log == {"state": "failed", "attempts": 1}
+
+
+def test_failed_handover_keeps_owner_until_confirmed_base_readback(db, setup, tmp_path):
+    users, item, record_id, old_open, old_union, new_open, new_union = prepare(db, setup)
+    original = row(record_id, old_union, old_open)
+    gateway = Gateway(settings(tmp_path), [original], personnel(new_union))
+    import_records(db, gateway)
+
+    original["提交运营"] = [{"id": new_union}]
+    for _ in range(2):
+        assert import_records(db, gateway)["owner_handovers"]["failed"] == 1
+        with db.connection() as c:
+            assert c.execute("SELECT owner_id FROM work_items WHERE id=%s", (item,)).fetchone()["owner_id"] == users["operator"]["id"]
+
+    proof = row("rec-proof", new_union, new_open, status="草稿")
+    proof["创建人"] = proof["创建人"][0]
+    gateway.rows.append(proof)
+    original.update({"提交运营ID": new_open, "运营小组": ["一部二组"], "审批小组": ["一部二组"]})
+    assert import_records(db, gateway)["owner_handovers"]["succeeded"] == 1
+    assert not gateway.updated
+    assert gateway.logs["log-1"]["交接状态"] == "成功"
+    with db.connection() as c:
+        assert c.execute("SELECT owner_id FROM work_items WHERE id=%s", (item,)).fetchone()["owner_id"] == users["other"]["id"]

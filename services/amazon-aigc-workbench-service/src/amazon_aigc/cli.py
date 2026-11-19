@@ -6,6 +6,8 @@ import threading
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
+
 from .auth import new_session
 from .config import settings
 from .db import Database
@@ -48,7 +50,13 @@ def main():
             )
         )
     elif args.command == "import":
-        print(json.dumps(import_records(db, gateway)))
+        with httpx.Client() as client:
+            gateway.client = client
+            result = import_records(db, gateway, pages=gateway.sku_record_pages())
+        print(json.dumps(result))
+        db.close()
+        if not result["complete"]:
+            raise SystemExit(1)
     elif args.command == "sync":
         print(json.dumps({"synced": sync_outbox(db, gateway)}))
     elif args.command == "provision":
@@ -127,20 +135,23 @@ def main():
             if args.kind == "sync":
                 if not s.personnel_table_id:
                     refresh_identities(db, gateway)
-                print(
-                    json.dumps({"import": import_records(db, gateway), "synced": sync_outbox(db, gateway)}), flush=True
-                )
+                result = import_records(db, gateway, pages=gateway.sku_record_pages())
+                print(json.dumps({"import": result}), flush=True)
+                print(json.dumps({"synced": sync_outbox(db, gateway)}), flush=True)
                 return False
             return run_job(db, s, args.kind)
 
-        if args.once:
-            once()
-        else:
-            concurrency = {"model": s.model_concurrency, "source": s.source_concurrency, "sync": 1, "notify": 1, "roles": 1, "images": 1}[
-                args.kind
-            ]
-            print(json.dumps({"worker": args.kind, "concurrency": concurrency}), flush=True)
-            serve(once, concurrency, stop, poll_seconds=30 if args.kind in ("sync", "roles") else 10 if args.kind == "images" else 1)
+        with httpx.Client() as client:
+            if args.kind == "sync":
+                gateway.client = client
+            if args.once:
+                once()
+            else:
+                concurrency = {"model": s.model_concurrency, "source": s.source_concurrency, "sync": 1, "notify": 1, "roles": 1, "images": 1}[
+                    args.kind
+                ]
+                print(json.dumps({"worker": args.kind, "concurrency": concurrency}), flush=True)
+                serve(once, concurrency, stop, poll_seconds=30 if args.kind in ("sync", "roles") else 10 if args.kind == "images" else 1)
         db.close()
     elif args.command == "export":
         out = Path(args.output)
