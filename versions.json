@@ -1,5 +1,5 @@
 {
-  "bundle": "0.9.0",
+  "bundle": "0.9.1",
   "components": {
     "review": {
       "version": "0.74.0",
@@ -7,9 +7,9 @@
       "tag": "review/v0.74.0"
     },
     "editor": {
-      "version": "0.25.0",
+      "version": "0.25.1",
       "path": "apps/editor",
-      "tag": "editor/v0.25.0"
+      "tag": "editor/v0.25.1"
     },
     "api": {
       "version": "0.28.0",
@@ -30,7 +30,7 @@
     }
   },
   "compatibility": {
-    "editor": "0.25.0",
+    "editor": "0.25.1",
     "api": "0.28.0",
     "database_migration": "021_work_item_removals.sql"
   }

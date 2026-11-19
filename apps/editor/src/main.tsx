@@ -157,7 +157,8 @@ function App(){
   if(!skipSave&&pendingReviewSave.current&&!await pendingReviewSave.current())return;
   // Automatic selection follows a successful save (or an already-stashed tab
   // switch); never put that render's pre-save draft back into the cache.
-  if(!skipSave)stashEditor();const token=++selectionToken.current;setDetailLoading(true);setError('');setNotice('');
+  if(!skipSave){stashEditor();setNotice('')}
+  const token=++selectionToken.current;setDetailLoading(true);setError('');
   try{const cached=targetEditor?editorDrafts.current.get(id):null;const d=cached?.data||await api('/api/items/'+id+(targetEditor?'?compact=true':''));if(token===selectionToken.current){setSelected(id);if(cached){setData(cached.data);setDraft(cached.draft);setDirty(cached.dirty);setUrgent(cached.urgent);setDue(cached.due)}else adopt(d);setNote('');setRegisterNow(0);return true}}catch(e:any){if(token===selectionToken.current)setError(e.message)}finally{if(token===selectionToken.current)setDetailLoading(false)}
  }
  async function changeTab(t:string,id?:string,itemScope='all'){
