@@ -1,3 +1,4 @@
+import asyncio
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from psycopg.types.json import Jsonb
 from test_openai_relay import relay_config, valid_payload
 
 from amazon_aigc import openai_relay
+from amazon_aigc.collector import render
 from amazon_aigc.config import Settings
 from amazon_aigc.jobs import run_job
 from amazon_aigc.workers import serve
@@ -130,11 +132,44 @@ def test_import_continues_while_writeback_is_waiting():
     assert imported.is_set()
 
 
+def test_browser_rendering_is_serialized_across_worker_threads(monkeypatch):
+    first_entered = threading.Event()
+    second_started = threading.Event()
+    second_entered = threading.Event()
+    release = threading.Event()
+
+    async def browser(url):
+        if url == "first":
+            first_entered.set()
+            assert await asyncio.to_thread(release.wait, 3)
+        else:
+            second_entered.set()
+        return url
+
+    def second():
+        second_started.set()
+        return asyncio.run(render("second"))
+
+    monkeypatch.setattr("amazon_aigc.collector._render", browser)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(lambda: asyncio.run(render("first")))
+        try:
+            assert first_entered.wait(2)
+            other = pool.submit(second)
+            assert second_started.wait(2)
+            assert not second_entered.wait(0.2)
+        finally:
+            release.set()
+        assert first.result(timeout=3) == "first"
+        assert other.result(timeout=3) == "second"
+
+
 def test_two_source_jobs_collect_concurrently_without_mixing_snapshots(db, setup, monkeypatch):
     users, item, _ = setup
     barrier = threading.Barrier(2)
 
-    async def collect(url, storage, key):
+    async def collect(url, storage, key, *, render_enabled):
+        assert render_enabled == settings.render_enabled
         barrier.wait(timeout=5)
         return {
             "title": url,

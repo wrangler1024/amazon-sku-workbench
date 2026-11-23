@@ -10,11 +10,21 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from bs4 import BeautifulSoup
 
-from .collector import AMAZON, CollectionError, fetch_bytes, parse_html, persist_result, safe_error, validate_url
+from .collector import (
+    AMAZON,
+    CollectionError,
+    fetch_bytes,
+    parse_html,
+    persist_result,
+    render,
+    safe_error,
+    validate_url,
+)
 from .source_measurements import measurement_projection
 
 PARSER_VERSION = "tmapi-1688-amazon-3"
 API_ROOT = "https://api.tmapi.top"
+CONTINUE_SHOPPING = "click the button below to continue shopping"
 
 
 def identify(url):
@@ -209,13 +219,26 @@ def unpack(response, expected_key, diagnostic):
     return data
 
 
-async def collect_amazon_page(url, storage, asin):
+def _is_continue_page(html):
+    return "productTitle" not in html and CONTINUE_SHOPPING in html.lower()
+
+
+async def collect_amazon_page(url, storage, asin, *, render_enabled):
     started = time.monotonic()
     async with asyncio.timeout(20):
         raw, final, _ = await fetch_bytes(url)
-        if amazon_marketplace(final) != amazon_marketplace(url) or identify(final) != ("amazon", asin):
-            raise CollectionError("Amazon 商品页跳转至其他站点或 ASIN")
-        result = parse_html(raw.decode("utf-8", errors="replace"), final, amazon_asin=asin)
+    marketplace = amazon_marketplace(url)
+    html = raw.decode("utf-8", errors="replace")
+    method = "http"
+    if render_enabled and marketplace == amazon_marketplace(final) == "amazon.co.uk" and _is_continue_page(html):
+        async with asyncio.timeout(65):
+            html, final = await render(url)
+        method = "browser"
+    if amazon_marketplace(final) != marketplace or identify(final) != ("amazon", asin):
+        raise CollectionError("Amazon 商品页跳转至其他站点或 ASIN")
+    if _is_continue_page(html):
+        raise CollectionError("Amazon 返回「继续购物」页，缺少商品资料")
+    result = parse_html(html, final, amazon_asin=asin)
     result["images"] = image_urls(result["images"])
     result["source_url"] = url
     result["source_text"] = "\n".join(
@@ -226,7 +249,7 @@ async def collect_amazon_page(url, storage, asin):
     result["page_ms"] = round((time.monotonic() - started) * 1000)
     raw = json.dumps(result, ensure_ascii=False)
     async with asyncio.timeout(75):
-        result = await persist_result(result, raw, storage, "http", filename="page.json")
+        result = await persist_result(result, raw, storage, method, filename="page.json")
     warning = "TMAPI 未取得竞品资料，已从 Amazon 商品页读取"
     result["render_error"] = "；".join(filter(None, (warning, result.get("render_error"))))
     result["warnings"] = [warning]
@@ -236,7 +259,7 @@ async def collect_amazon_page(url, storage, asin):
     return result
 
 
-async def collect(url, storage, api_key):
+async def collect(url, storage, api_key, *, render_enabled=True):
     started = time.monotonic()
     diagnostic = {"collector": "tmapi", "method": "tmapi", "parser_version": PARSER_VERSION, "api_calls": 0}
     try:
@@ -284,7 +307,7 @@ async def collect(url, storage, api_key):
         if 417 in (diagnostic.get("http_status"), diagnostic.get("business_code")) and amazon_marketplace(url) in AMAZON:
             diagnostic["fallback"] = "amazon_product_page"
             try:
-                result = await collect_amazon_page(url, storage, identifier)
+                result = await collect_amazon_page(url, storage, identifier, render_enabled=render_enabled)
             except Exception as page_error:  # noqa: BLE001 -- Sanitize fallback failures before saving the job.
                 message += "，从 Amazon 商品页补读失败（" + safe_error(page_error) + "）"
             else:

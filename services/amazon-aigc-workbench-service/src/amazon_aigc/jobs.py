@@ -154,8 +154,13 @@ def run_job(db, settings, kind):
 
                 with db.connection() as c:
                     api_key = reserve(c, settings, job)
-                collect_source = tmapi_collect if job["payload"]["collector"] == "tmapi" else firecrawl_collect
-                result = asyncio.run(collect_source(job["payload"]["url"], settings.storage_root, api_key))
+                url = job["payload"]["url"]
+                if job["payload"]["collector"] == "tmapi":
+                    result = asyncio.run(
+                        tmapi_collect(url, settings.storage_root, api_key, render_enabled=settings.render_enabled)
+                    )
+                else:
+                    result = asyncio.run(firecrawl_collect(url, settings.storage_root, api_key))
             else:
                 with NATIVE_COLLECTION_SLOT:
                     result = asyncio.run(collect(job["payload"]["url"], settings.storage_root, settings.render_enabled))

@@ -14,6 +14,8 @@ pytest_plugins = ["test_source_pipeline"]
 URL = "https://detail.1688.com/offer/900000000002.html"
 AMAZON = "https://www.amazon.ca/dp/B0TEST0007"
 AMAZON_AU = "https://www.amazon.com.au/dp/B0TEST0007?th=1"
+AMAZON_UK = "https://www.amazon.co.uk/dp/B0TEST0007"
+AMAZON_CONTINUE = b"<title>Amazon.co.uk</title><p>Click the button below to continue shopping</p>"
 AMAZON_HTML = """
 <script type="application/ld+json">
 {"@type":"Product","name":"Pouch collection","image":"https://m.media-amazon.com/promo.png"}
@@ -191,7 +193,53 @@ def test_tmapi_fallback_is_limited_to_amazon_data_retrieval_failures(monkeypatch
         asyncio.run(collect(url, tmp_path, "test-collector-key"))
 
 
-def test_amazon_fallback_reaches_candidate_and_is_reusable(db, flow, monkeypatch):
+@pytest.mark.parametrize("host,enabled", [(AMAZON, True), (AMAZON_UK, False)])
+def test_continue_page_respects_render_scope_and_setting(monkeypatch, tmp_path, host, enabled):
+    async def post(*args, **kwargs):
+        return httpx.Response(417, json={"code": 417})
+
+    async def fetch(url):
+        return AMAZON_CONTINUE, url, "text/html"
+
+    async def render(url):
+        pytest.fail("Unexpected browser launch")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr("amazon_aigc.tmapi_collector.fetch_bytes", fetch)
+    monkeypatch.setattr("amazon_aigc.tmapi_collector.render", render)
+    with pytest.raises(CollectionError, match="继续购物"):
+        asyncio.run(collect(host, tmp_path, "test-collector-key", render_enabled=enabled))
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "page,final,message",
+    [
+        (AMAZON_CONTINUE.decode(), AMAZON_UK, "继续购物"),
+        (AMAZON_HTML, AMAZON, "其他站点或 ASIN"),
+        (AMAZON_HTML.replace("B0TEST0007", "B0TEST0008"), AMAZON_UK, "与链接匹配"),
+    ],
+)
+def test_uk_browser_fallback_requires_matching_product(monkeypatch, tmp_path, page, final, message):
+    async def post(*args, **kwargs):
+        return httpx.Response(417, json={"code": 417})
+
+    async def fetch(url):
+        return AMAZON_CONTINUE, url, "text/html"
+
+    async def render(url):
+        assert url == AMAZON_UK
+        return page, final
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr("amazon_aigc.tmapi_collector.fetch_bytes", fetch)
+    monkeypatch.setattr("amazon_aigc.tmapi_collector.render", render)
+    with pytest.raises(CollectionError, match=message):
+        asyncio.run(collect(AMAZON_UK, tmp_path, "test-collector-key"))
+    assert not list(tmp_path.iterdir())
+
+
+def test_amazon_browser_fallback_reaches_candidate_and_is_reusable(db, flow, monkeypatch):
     users, _, settings, calls, write, start, read = flow
     admin = {**users["operator"], "roles": ["admin"]}
 
@@ -199,15 +247,21 @@ def test_amazon_fallback_reaches_candidate_and_is_reusable(db, flow, monkeypatch
         return httpx.Response(417, json={"code": 417})
 
     async def fetch(url):
-        return AMAZON_HTML.encode(), url, "text/html"
+        return AMAZON_CONTINUE, url, "text/html"
+
+    async def render(url):
+        assert url == AMAZON_UK
+        return AMAZON_HTML, url
 
     async def persist(result, raw, storage, method, filename):
+        assert method == "browser" and json.loads(raw)["title"] == "Silicone pouch"
         return {**result, "method": method, "snapshot_key": "sources/test/page.json", "downloads": []}
 
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     monkeypatch.setattr("amazon_aigc.tmapi_collector.fetch_bytes", fetch)
+    monkeypatch.setattr("amazon_aigc.tmapi_collector.render", render)
     monkeypatch.setattr("amazon_aigc.tmapi_collector.persist_result", persist)
-    write("sources", [{"id": "ca", "kind": "competitor", "url": AMAZON + "?th=1&psc=1"}])
+    write("sources", [{"id": "uk", "kind": "competitor", "url": AMAZON_UK}])
     try:
         with db.connection() as c:
             save(c, admin, settings, {"provider": "tmapi", "api_key": "test-collector-key", "enabled": True})
@@ -234,7 +288,7 @@ def test_tmapi_switch_is_exclusive_and_actual_material_reaches_generation(db, fl
     write("sources", [{"id": "s", "kind": "supplier", "url": URL}])
     received = []
 
-    async def tmapi(url, storage, api_key):
+    async def tmapi(url, storage, api_key, *, render_enabled):
         received.append(url)
         r = normalize(SUPPLIER, url)
         return {**r, "method": "tmapi", "snapshot_key": "test.json", "downloads": [], "page_ms": 100, "total_ms": 110}

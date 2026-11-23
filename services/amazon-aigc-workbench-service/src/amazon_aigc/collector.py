@@ -9,6 +9,7 @@ import re
 import socket
 import time
 from pathlib import Path
+from threading import Lock
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from bs4 import BeautifulSoup
 from PIL import Image
 
 PARSER_VERSION = "1688-amazon-0.2"
+_BROWSER_SLOT = Lock()
 
 AMAZON = [
     "amazon.com",
@@ -97,6 +99,17 @@ async def fetch_bytes(url, resource=False, limit=3_000_000):
 
 
 async def render(url):
+    # Source jobs run on separate event loops in the collector's worker threads.
+    async with asyncio.timeout(25):
+        while not _BROWSER_SLOT.acquire(blocking=False):
+            await asyncio.sleep(0.2)
+    try:
+        return await _render(url)
+    finally:
+        _BROWSER_SLOT.release()
+
+
+async def _render(url):
     from playwright.async_api import async_playwright
 
     await asyncio.to_thread(validate_url, url)
