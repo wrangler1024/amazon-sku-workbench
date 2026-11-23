@@ -10,12 +10,11 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from bs4 import BeautifulSoup
 
-from .collector import CollectionError, fetch_bytes, parse_html, persist_result, safe_error, validate_url
+from .collector import AMAZON, CollectionError, fetch_bytes, parse_html, persist_result, safe_error, validate_url
 from .source_measurements import measurement_projection
 
 PARSER_VERSION = "tmapi-1688-amazon-3"
 API_ROOT = "https://api.tmapi.top"
-AMAZON_AU_HOSTS = {"amazon.com.au", "www.amazon.com.au"}
 
 
 def identify(url):
@@ -31,6 +30,10 @@ def identify(url):
     if not match:
         raise CollectionError("请填写含商品编号的1688或Amazon商品详情链接")
     return platform, match[1].upper()
+
+
+def amazon_marketplace(url):
+    return (urlsplit(url).hostname or "").removeprefix("www.")
 
 
 def clean(value, limit=20000):
@@ -82,9 +85,7 @@ def normalize(data, url, description=None, description_error=""):
         returned = re.sub(r"^http:", "https:", str(returned))
         if identify(returned) != (platform, expected):
             raise CollectionError("TMAPI返回的链接与请求商品不一致")
-        if platform == "amazon" and (urlsplit(returned).hostname or "").removeprefix("www.") != (
-            urlsplit(url).hostname or ""
-        ).removeprefix("www."):
+        if platform == "amazon" and amazon_marketplace(returned) != amazon_marketplace(url):
             raise CollectionError("TMAPI返回的Amazon站点与请求不一致")
     title = clean(data.get("title"), 500)
     if not title:
@@ -208,12 +209,12 @@ def unpack(response, expected_key, diagnostic):
     return data
 
 
-async def collect_amazon_au_page(url, storage, asin):
+async def collect_amazon_page(url, storage, asin):
     started = time.monotonic()
     async with asyncio.timeout(20):
         raw, final, _ = await fetch_bytes(url)
-        if urlsplit(final).hostname not in AMAZON_AU_HOSTS or identify(final) != ("amazon", asin):
-            raise CollectionError("澳洲商品页跳转到其他站点或ASIN")
+        if amazon_marketplace(final) != amazon_marketplace(url) or identify(final) != ("amazon", asin):
+            raise CollectionError("Amazon 商品页跳转至其他站点或 ASIN")
         result = parse_html(raw.decode("utf-8", errors="replace"), final, amazon_asin=asin)
     result["images"] = image_urls(result["images"])
     result["source_url"] = url
@@ -226,7 +227,7 @@ async def collect_amazon_au_page(url, storage, asin):
     raw = json.dumps(result, ensure_ascii=False)
     async with asyncio.timeout(75):
         result = await persist_result(result, raw, storage, "http", filename="page.json")
-    warning = "TMAPI未取得竞品资料，已从Amazon澳洲商品页读取"
+    warning = "TMAPI 未取得竞品资料，已从 Amazon 商品页读取"
     result["render_error"] = "；".join(filter(None, (warning, result.get("render_error"))))
     result["warnings"] = [warning]
     result["collector"] = "native"
@@ -280,14 +281,12 @@ async def collect(url, storage, api_key):
         message = safe_error(e)
         if not isinstance(e, CollectionError):
             message = "TMAPI " + message
-        if 417 in (diagnostic.get("http_status"), diagnostic.get("business_code")) and (
-            urlsplit(url).hostname in AMAZON_AU_HOSTS
-        ):
-            diagnostic["fallback"] = "amazon_au_page"
+        if 417 in (diagnostic.get("http_status"), diagnostic.get("business_code")) and amazon_marketplace(url) in AMAZON:
+            diagnostic["fallback"] = "amazon_product_page"
             try:
-                result = await collect_amazon_au_page(url, storage, identifier)
+                result = await collect_amazon_page(url, storage, identifier)
             except Exception as page_error:  # noqa: BLE001 -- Sanitize fallback failures before saving the job.
-                message += "；澳洲商品页读取失败：" + safe_error(page_error)
+                message += "，从 Amazon 商品页补读失败（" + safe_error(page_error) + "）"
             else:
                 result.update(
                     fallback=diagnostic["fallback"],

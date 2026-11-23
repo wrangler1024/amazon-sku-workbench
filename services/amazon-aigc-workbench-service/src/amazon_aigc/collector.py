@@ -167,7 +167,7 @@ def parse_html(html, url, *, amazon_asin=None):
         asin_field = soup.select_one("input#ASIN") or soup.select_one('input[name="ASIN"]')
         title = product_title.get_text(" ", strip=True) if product_title else ""
         if not title or not asin_field or str(asin_field.get("value", "")).upper() != amazon_asin:
-            raise CollectionError("澳洲商品页未返回与链接匹配的商品")
+            raise CollectionError("Amazon 商品页未返回与链接匹配的商品")
     else:
         title_element = product_title or soup.select_one("h1")
         title = product.get("name") or (title_element.get_text(" ", strip=True) if title_element else "")
@@ -178,20 +178,31 @@ def parse_html(html, url, *, amazon_asin=None):
         )
     ][:60]
     bullets = [x.get_text(" ", strip=True) for x in soup.select("#feature-bullets li") if x.get_text(strip=True)][:10]
-    images = []
-    for x in product.get("image", []) if isinstance(product.get("image"), list) else [product.get("image")]:
-        if isinstance(x, str):
-            images.append(x)
-    for img in soup.select("#landingImage, #imgTagWrapperId img, [class*=gallery] img, [class*=detail] img"):
+    product_image = product.get("image")
+    if not isinstance(product_image, list):
+        product_image = [product_image]
+    structured_images = [image for image in product_image if isinstance(image, str)]
+    main_images = "#landingImage, #imgTagWrapperId img"
+    if amazon_asin:
+        images = []
+        image_elements = soup.select(main_images) + soup.select("#altImages li.imageThumbnail img")
+    else:
+        images = structured_images.copy()
+        image_elements = soup.select(main_images + ", [class*=gallery] img, [class*=detail] img")
+    for img in image_elements:
         src = img.get("data-old-hires") or img.get("data-src") or img.get("src")
         if src:
             images.append(urljoin(url, src))
+            if amazon_asin:
+                continue
         try:
             images.extend(json.loads(img.get("data-a-dynamic-image", "{}")).keys())
         except (ValueError, AttributeError):
             pass
+    if amazon_asin and not images:
+        images = structured_images
     meta = soup.select_one('meta[property="og:image"]')
-    if meta and meta.get("content"):
+    if meta and meta.get("content") and (not amazon_asin or not images):
         images.append(urljoin(url, meta["content"]))
     description = product.get("description") or ""
     if not description:

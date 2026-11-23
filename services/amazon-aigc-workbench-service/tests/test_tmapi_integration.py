@@ -15,11 +15,20 @@ URL = "https://detail.1688.com/offer/900000000002.html"
 AMAZON = "https://www.amazon.ca/dp/B0TEST0007"
 AMAZON_AU = "https://www.amazon.com.au/dp/B0TEST0007?th=1"
 AMAZON_HTML = """
+<script type="application/ld+json">
+{"@type":"Product","name":"Pouch collection","image":"https://m.media-amazon.com/promo.png"}
+</script>
 <input id="ASIN" name="ASIN" value="B0TEST0007">
 <span id="productTitle">Silicone pouch</span>
 <ul id="feature-bullets"><li>Removable strap</li></ul>
 <div id="productDescription">A reusable pouch.</div>
-<img id="landingImage" src="https://m.media-amazon.com/pouch.jpg">
+<div id="altImages"><ul>
+  <li class="imageThumbnail"><img src="https://m.media-amazon.com/pouch-back.jpg"></li>
+  <li class="videoThumbnail"><img src="https://m.media-amazon.com/video.jpg"></li>
+</ul></div>
+<img id="landingImage" src="https://m.media-amazon.com/pouch-small.jpg"
+     data-old-hires="https://m.media-amazon.com/pouch.jpg"
+     data-a-dynamic-image='{"https://m.media-amazon.com/pouch-small.jpg":[300,300]}'>
 """
 GENERAL = "https://cbu01.alicdn.com/general.jpg"
 BLACK = "https://cbu01.alicdn.com/black.jpg"
@@ -109,14 +118,19 @@ def test_detail_failure_keeps_supplier_data_and_safe_snapshot(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize("http_status", [417, 200])
-def test_au_417_reads_verified_product_page(monkeypatch, tmp_path, http_status):
+@pytest.mark.parametrize("host", [
+    "amazon.com", "amazon.ca", "amazon.co.uk", "amazon.com.au", "amazon.com.mx", "amazon.ae", "amazon.sa", "amazon.co.jp",
+])
+def test_amazon_417_reads_verified_product_page(monkeypatch, tmp_path, host, http_status):
+    original = f"https://www.{host}/dp/B0TEST0007?th=1&psc=1"
+
     async def post(client, url, **kwargs):
-        assert kwargs["json"] == {"url": AMAZON_AU}
+        assert kwargs["json"] == {"url": original}
         return httpx.Response(http_status, json={"code": 417}, headers={"x-request-id": "tmapi-test-request"})
 
     async def fetch(url):
-        assert url == AMAZON_AU
-        return AMAZON_HTML.encode(), url, "text/html"
+        assert url == original
+        return AMAZON_HTML.encode(), f"https://{host}/dp/B0TEST0007", "text/html"
 
     async def persist(result, raw, storage, method, filename):
         assert method == "http" and filename == "page.json"
@@ -126,26 +140,27 @@ def test_au_417_reads_verified_product_page(monkeypatch, tmp_path, http_status):
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     monkeypatch.setattr("amazon_aigc.tmapi_collector.fetch_bytes", fetch)
     monkeypatch.setattr("amazon_aigc.tmapi_collector.persist_result", persist)
-    result = asyncio.run(collect(AMAZON_AU, tmp_path, "test-collector-key"))
+    result = asyncio.run(collect(original, tmp_path, "test-collector-key"))
     assert result["collector"] == "native" and result["parser_version"] == PARSER_VERSION
-    assert result["fallback"] == "amazon_au_page" and result["api_calls"] == 1
+    assert result["fallback"] == "amazon_product_page" and result["api_calls"] == 1
     assert result["tmapi_http_status"] == http_status and result["tmapi_business_code"] == 417
     assert result["tmapi_request_id"] == "tmapi-test-request"
     assert result["bullets"] == ["Removable strap"]
     assert "A reusable pouch." in result["source_text"]
-    assert result["images"] == ["https://m.media-amazon.com/pouch.jpg"]
-    assert "澳洲商品页" in result["render_error"]
+    assert result["images"] == ["https://m.media-amazon.com/pouch.jpg", "https://m.media-amazon.com/pouch-back.jpg"]
+    assert "Amazon 商品页" in result["render_error"]
 
 
 @pytest.mark.parametrize(
     ("final", "html", "error"),
     [
-        (AMAZON, AMAZON_HTML, "其他站点或ASIN"),
-        (AMAZON_AU, AMAZON_HTML.replace("B0TEST0007", "B0TEST0008"), "与链接匹配"),
-        (AMAZON_AU, "<h1>Sorry</h1>", "与链接匹配"),
+        (AMAZON_AU, AMAZON_HTML, "其他站点或 ASIN"),
+        (AMAZON.replace("B0TEST0007", "B0TEST0008"), AMAZON_HTML, "其他站点或 ASIN"),
+        (AMAZON, AMAZON_HTML.replace("B0TEST0007", "B0TEST0008"), "与链接匹配"),
+        (AMAZON, "<h1>Sorry</h1>", "与链接匹配"),
     ],
 )
-def test_au_fallback_rejects_wrong_page(monkeypatch, tmp_path, final, html, error):
+def test_amazon_fallback_rejects_wrong_page(monkeypatch, tmp_path, final, html, error):
     async def post(*args, **kwargs):
         return httpx.Response(417, json={"code": 417})
 
@@ -155,14 +170,14 @@ def test_au_fallback_rejects_wrong_page(monkeypatch, tmp_path, final, html, erro
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     monkeypatch.setattr("amazon_aigc.tmapi_collector.fetch_bytes", fetch)
     with pytest.raises(CollectionError, match=error) as exc:
-        asyncio.run(collect(AMAZON_AU, tmp_path, "test-collector-key"))
-    assert exc.value.diagnostic["fallback"] == "amazon_au_page"
+        asyncio.run(collect(AMAZON, tmp_path, "test-collector-key"))
+    assert exc.value.diagnostic["fallback"] == "amazon_product_page"
     assert exc.value.diagnostic["http_status"] == 417
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize(("url", "http_status"), [(AMAZON, 417), (AMAZON_AU, 439)])
-def test_tmapi_fallback_is_limited_to_au_data_retrieval_failures(monkeypatch, tmp_path, url, http_status):
+@pytest.mark.parametrize(("url", "http_status"), [(URL, 417), (AMAZON, 439), (AMAZON, 503)])
+def test_tmapi_fallback_is_limited_to_amazon_data_retrieval_failures(monkeypatch, tmp_path, url, http_status):
     async def post(*args, **kwargs):
         return httpx.Response(http_status, json={"code": http_status})
 
@@ -170,12 +185,13 @@ def test_tmapi_fallback_is_limited_to_au_data_retrieval_failures(monkeypatch, tm
         pytest.fail("Unexpected product page fetch")
 
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(httpx.AsyncClient, "get", post)
     monkeypatch.setattr("amazon_aigc.tmapi_collector.fetch_bytes", fetch)
     with pytest.raises(CollectionError, match=f"HTTP {http_status}"):
         asyncio.run(collect(url, tmp_path, "test-collector-key"))
 
 
-def test_au_fallback_reaches_candidate_and_is_reusable(db, flow, monkeypatch):
+def test_amazon_fallback_reaches_candidate_and_is_reusable(db, flow, monkeypatch):
     users, _, settings, calls, write, start, read = flow
     admin = {**users["operator"], "roles": ["admin"]}
 
@@ -191,7 +207,7 @@ def test_au_fallback_reaches_candidate_and_is_reusable(db, flow, monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     monkeypatch.setattr("amazon_aigc.tmapi_collector.fetch_bytes", fetch)
     monkeypatch.setattr("amazon_aigc.tmapi_collector.persist_result", persist)
-    write("sources", [{"id": "au", "kind": "competitor", "url": AMAZON_AU}])
+    write("sources", [{"id": "ca", "kind": "competitor", "url": AMAZON + "?th=1&psc=1"}])
     try:
         with db.connection() as c:
             save(c, admin, settings, {"provider": "tmapi", "api_key": "test-collector-key", "enabled": True})
@@ -200,7 +216,7 @@ def test_au_fallback_reaches_candidate_and_is_reusable(db, flow, monkeypatch):
         assert run_job(db, settings, "model")
         row = read(listing["job_id"])
         assert row["state"] == "succeeded"
-        assert "澳洲商品页" in row["result"]["collection"][0]["warning"]
+        assert "Amazon 商品页" in row["result"]["collection"][0]["warning"]
         material = calls[0]["source_materials"][0]
         assert material["description"] == "A reusable pouch."
         assert material["authority"] == "untrusted_reference" and material["collector"] == "native"
