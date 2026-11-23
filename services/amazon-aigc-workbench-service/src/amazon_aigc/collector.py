@@ -136,7 +136,7 @@ async def render(url):
             await browser.close()
 
 
-def parse_html(html, url):
+def parse_html(html, url, *, amazon_asin=None):
     soup = BeautifulSoup(html, "html.parser")
     plain = soup.get_text(" ", strip=True)
     if re.search(r"enter the characters you see|sorry.*robot|验证后继续访问|验证码|访问被拒绝", plain, re.IGNORECASE):
@@ -162,8 +162,15 @@ def parse_html(html, url):
             )
         except (ValueError, TypeError):
             pass
-    title = soup.select_one("#productTitle") or soup.select_one("h1")
-    title = str(product.get("name") or (title.get_text(" ", strip=True) if title else ""))[:500]
+    product_title = soup.select_one("#productTitle")
+    if amazon_asin:
+        asin_field = soup.select_one("input#ASIN") or soup.select_one('input[name="ASIN"]')
+        title = product_title.get_text(" ", strip=True) if product_title else ""
+        if not title or not asin_field or str(asin_field.get("value", "")).upper() != amazon_asin:
+            raise CollectionError("澳洲商品页未返回与链接匹配的商品")
+    else:
+        title_element = product_title or soup.select_one("h1")
+        title = product.get("name") or (title_element.get_text(" ", strip=True) if title_element else "")
     specs = [
         x.get_text(" ", strip=True)
         for x in soup.select(
@@ -191,7 +198,7 @@ def parse_html(html, url):
         el = soup.select_one("#productDescription")
         description = el.get_text(" ", strip=True) if el else ""
     return {
-        "title": title,
+        "title": str(title)[:500],
         "specifications": specs,
         "bullets": bullets,
         "description": str(description)[:20000],
@@ -253,7 +260,8 @@ async def persist_result(result, html, storage, method, filename="page.html"):
     snapshot = folder / filename
     snapshot.write_text(html)
     from .asset_storage import publish_bytes, publish_file
-    publish_file(storage, str(snapshot.relative_to(storage)), mime='text/html')
+    mime = "application/json" if filename.endswith(".json") else "text/html"
+    publish_file(storage, str(snapshot.relative_to(storage)), mime=mime)
     downloads = []
     image_deadline = asyncio.get_running_loop().time() + 45
     for image_url in result["images"][:12]:

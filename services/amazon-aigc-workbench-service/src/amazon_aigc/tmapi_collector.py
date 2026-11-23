@@ -10,11 +10,12 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from bs4 import BeautifulSoup
 
-from .collector import CollectionError, persist_result, safe_error, validate_url
+from .collector import CollectionError, fetch_bytes, parse_html, persist_result, safe_error, validate_url
 from .source_measurements import measurement_projection
 
 PARSER_VERSION = "tmapi-1688-amazon-3"
 API_ROOT = "https://api.tmapi.top"
+AMAZON_AU_HOSTS = {"amazon.com.au", "www.amazon.com.au"}
 
 
 def identify(url):
@@ -176,10 +177,18 @@ def normalize(data, url, description=None, description_error=""):
 
 def unpack(response, expected_key, diagnostic):
     diagnostic["http_status"] = response.status_code
-    if response.status_code != 200:
+    if response.status_code not in (200, 417):
         raise CollectionError("TMAPI服务返回HTTP " + str(response.status_code))
     if len(response.content) > 8_000_000:
         raise CollectionError("TMAPI返回资料超出大小限制")
+    if response.status_code == 417:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get("code") == 417:
+            diagnostic["business_code"] = 417
+        raise CollectionError("TMAPI服务返回HTTP 417")
     body = response.json()
     code = body.get("code")
     diagnostic["business_code"] = code if isinstance(code, int) else None
@@ -197,6 +206,33 @@ def unpack(response, expected_key, diagnostic):
     if not isinstance(data, dict) or str(data.get("item_id") or data.get("asin") or "").upper() != expected_key:
         raise CollectionError("TMAPI返回商品编号不一致或数据为空")
     return data
+
+
+async def collect_amazon_au_page(url, storage, asin):
+    started = time.monotonic()
+    async with asyncio.timeout(20):
+        raw, final, _ = await fetch_bytes(url)
+        if urlsplit(final).hostname not in AMAZON_AU_HOSTS or identify(final) != ("amazon", asin):
+            raise CollectionError("澳洲商品页跳转到其他站点或ASIN")
+        result = parse_html(raw.decode("utf-8", errors="replace"), final, amazon_asin=asin)
+    result["images"] = image_urls(result["images"])
+    result["source_url"] = url
+    result["source_text"] = "\n".join(
+        [result["title"], *result["specifications"], *result["bullets"], result["description"]]
+    )[:20000]
+    if not result["description"]:
+        result["status"] = "partial"
+    result["page_ms"] = round((time.monotonic() - started) * 1000)
+    raw = json.dumps(result, ensure_ascii=False)
+    async with asyncio.timeout(75):
+        result = await persist_result(result, raw, storage, "http", filename="page.json")
+    warning = "TMAPI未取得竞品资料，已从Amazon澳洲商品页读取"
+    result["render_error"] = "；".join(filter(None, (warning, result.get("render_error"))))
+    result["warnings"] = [warning]
+    result["collector"] = "native"
+    # Keep the successful fallback eligible for the TMAPI job's existing 24-hour cache.
+    result["parser_version"] = PARSER_VERSION
+    return result
 
 
 async def collect(url, storage, api_key):
@@ -218,6 +254,9 @@ async def collect(url, storage, api_key):
                 response = await client.post(
                     API_ROOT + "/amazon/item_detail_by_url", json={"url": url}, headers={"apikey": api_key}
                 )
+                request_id = response.headers.get("x-request-id", "")
+                if re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", request_id) and api_key not in request_id:
+                    diagnostic["request_id"] = request_id
             data = unpack(response, identifier, diagnostic)
             if platform == "1688":
                 try:
@@ -238,8 +277,26 @@ async def collect(url, storage, api_key):
         result["total_ms"] = round((time.monotonic() - started) * 1000)
         return result
     except Exception as e:  # noqa: BLE001 -- Provider errors may contain echoed auth; expose only safe categories.
-        diagnostic["total_ms"] = round((time.monotonic() - started) * 1000)
         message = safe_error(e)
         if not isinstance(e, CollectionError):
             message = "TMAPI " + message
+        if 417 in (diagnostic.get("http_status"), diagnostic.get("business_code")) and (
+            urlsplit(url).hostname in AMAZON_AU_HOSTS
+        ):
+            diagnostic["fallback"] = "amazon_au_page"
+            try:
+                result = await collect_amazon_au_page(url, storage, identifier)
+            except Exception as page_error:  # noqa: BLE001 -- Sanitize fallback failures before saving the job.
+                message += "；澳洲商品页读取失败：" + safe_error(page_error)
+            else:
+                result.update(
+                    fallback=diagnostic["fallback"],
+                    tmapi_http_status=diagnostic["http_status"],
+                    tmapi_business_code=diagnostic.get("business_code"),
+                    tmapi_request_id=diagnostic.get("request_id"),
+                    api_calls=diagnostic["api_calls"],
+                    total_ms=round((time.monotonic() - started) * 1000),
+                )
+                return result
+        diagnostic["total_ms"] = round((time.monotonic() - started) * 1000)
         raise CollectionError(message, diagnostic) from None
