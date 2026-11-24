@@ -75,34 +75,7 @@ const syncLabels: Record<string, string> = {
 const endpoint = '/api/artist-handoffs';
 const errorText = (e: unknown) => (e instanceof Error ? e.message : '读取失败，请重试');
 
-export default function HandoffEntry({
-  people,
-  viewOnly,
-  onChanged,
-}: {
-  people: Artist[];
-  viewOnly: boolean;
-  onChanged: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <Button kind="soft" onClick={() => setOpen(true)}>
-        离职交接
-      </Button>
-      {open && (
-        <HandoffDialog
-          people={people}
-          viewOnly={viewOnly}
-          onChanged={onChanged}
-          onClose={() => setOpen(false)}
-        />
-      )}
-    </>
-  );
-}
-
-function HandoffDialog({
+export default function HandoffDialog({
   people,
   viewOnly,
   onChanged,

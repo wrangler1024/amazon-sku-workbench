@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2 — 2026-11-24
+
+Editor 0.26.2 moves the artist handoff into the header menu beside Refresh. Art leads can open handoffs from this menu, and authorized viewers can open the read-only list and receipts.
+
 ## 0.10.1 — 2026-11-24
 
 Editor 0.26.1 and API 0.29.1 expose read-only task lists and handoff receipts to individually authorized internal administrators. The grant is scoped by environment and user ID. The API checks handoff write access before idempotent replay. SQL 023 adds the viewer grant table.

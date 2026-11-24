@@ -29,6 +29,7 @@ import VisionPanel from './VisionPanel';
 import CollectionPanel,{jobLabel,sourceLabel} from './CollectionPanel';
 import WorkbenchHeader from './WorkbenchHeader';
 import WorkbenchActions from './WorkbenchActions';
+import HandoffDialog from './ArtistHandoff';
 import RemovedItems,{RemoveItemDialog,type RestoredItem} from './RemovedItems';
 import {completedEditorState,editorTabs,visibleNavigation,defaultTab,pendingEdit,legacyArchived,editorRows,pageRows,badge,matchesProductQuery} from './workbenchNavigation';
 import WorkList from './WorkList';
@@ -43,7 +44,7 @@ function App(){
  const [me,setMe]=useState<any>(null),[login,setLogin]=useState(false),[items,setItems]=useState<any[]>([]),[people,setPeople]=useState<any[]>([]),[data,setData]=useState<any>(null),[draft,setDraft]=useState<any>(null),[dirty,setDirty]=useState<string[]>([]),[selected,setSelected]=useState(''),[tab,setTab]=useState(!embedded&&location.hash==='#admin'?'admin':'facts'),[stage,setStage]=useState('facts'),[query,setQuery]=useState(''),[site,setSite]=useState(''),[filter,setFilter]=useState(''),[busy,setBusy]=useState(false),[notice,setNotice]=useState(''),[error,setError]=useState(''),[provider,setProvider]=useState('deepseek'),[modal,setModal]=useState(''),[zoom,setZoom]=useState<ViewerSelection|null>(null),[uploadIds,setUploadIds]=useState<string[]>([]),[note,setNote]=useState(''),[urgent,setUrgent]=useState(false),[due,setDue]=useState(''),[publicationVersion,setPublicationVersion]=useState('confirmed'),[registerNow,setRegisterNow]=useState(0);
  const openZoom=(id:string,ids:string[]=[id])=>setZoom({images:ids.map(value=>({src:'/api/assets/'+value,name:data?.assets?.find((a:any)=>a.id===value)?.name||'商品原图'})),index:Math.max(0,ids.indexOf(id))});
  const [factsOpen,setFactsOpen]=useState(false);
- const [removedOpen,setRemovedOpen]=useState(false);
+ const [globalDialog,setGlobalDialog]=useState<'removed'|'handoff'|null>(null);
  const [previewArtist,setPreviewArtist]=useState('');
  const previewOnly=tab==='mine'&&!!previewArtist;
  const views=useRef<Record<string,any>>({});
@@ -71,6 +72,11 @@ function App(){
  const multi=data?.item.editor_mode==='pan_eu';
  const supervisor=roles.includes('supervisor');
  const canBrowseRemoved=!previewOnly&&(admin||supervisor);
+ const handoffMode=user?.artist_handoff_access===undefined&&roles.includes('art_lead')?'manage':user?.artist_handoff_access;
+ const canOpenHandoff=!previewOnly&&(handoffMode==='manage'||handoffMode==='view');
+ const headerActions=[];
+ if(canBrowseRemoved)headerActions.push({label:'已移除商品',onSelect:()=>setGlobalDialog('removed')});
+ if(canOpenHandoff)headerActions.push({label:'离职交接',onSelect:()=>setGlobalDialog('handoff')});
  const canRemove=canBrowseRemoved&&(admin||user?.groups?.includes(data?.item.group_name));
  const task=data?.tasks.find((t:any)=>!['accepted','withdrawn'].includes(t.state))||data?.tasks[0],locked=!!task&&!['accepted','withdrawn'].includes(task.state),canManage=!!data&&(admin||data.item.owner_id===user?.id),publishing=tab.endsWith('Publication'),editing=editorTabs.includes(tab),archived=!!data&&editing&&legacyArchived(data,tab),canEdit=canManage&&!archived;
  const [refreshing,setRefreshing]=useState(false),[connected,setConnected]=useState(true);
@@ -209,7 +215,7 @@ function App(){
   void pageRef.current.refresh(true,undefined,true);
  }
  function viewRestored(item:RestoredItem){
-  setRemovedOpen(false);
+  setGlobalDialog(null);
   void changeTab('facts',item.id,item.facts_confirmed?'confirmed':'pending');
  }
  async function changeEditScope(scope:string){setEditScope(scope);setEditPage(1);setQuery('')}
@@ -269,19 +275,19 @@ function App(){
  <div className="live-actions"><Button kind="primary" disabled={busy||!canEdit} onClick={()=>save('sources')}>保存{competitor?'竞品参考':'货源资料'}</Button></div></>}
  if(login)return <main className="workbench-loading"><p role="alert">{error||'暂时无法连接，请重试。'}</p><div className="workbench-loading-actions">{!isBaseEmbedded&&<a className="button primary" href="/auth/login" target="_blank" rel="noreferrer">飞书登录</a>}<Button onClick={()=>location.reload()}>{isBaseEmbedded?'重新连接':'已登录，刷新页面'}</Button></div></main>;
  if(!bootReady)return <main className="workbench-loading" role="status" aria-label="连接亚马逊编辑工作台"><span>连接亚马逊编辑工作台<span className="loading-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></span></main>;
- return <main className="app-shell"><WorkbenchHeader user={user} role={actorLabel} theme={theme} setTheme={setTheme} connected={connected} refreshing={refreshing} busy={busy} onRefresh={refreshData} admin={admin&&!embedded} onAdmin={()=>changeTab('admin')} onRemovedItems={canBrowseRemoved?()=>setRemovedOpen(true):undefined}/>
+ return <main className="app-shell"><WorkbenchHeader user={user} role={actorLabel} theme={theme} setTheme={setTheme} connected={connected} refreshing={refreshing} busy={busy} onRefresh={refreshData} admin={admin&&!embedded} onAdmin={()=>changeTab('admin')} actions={headerActions}/>
  <nav className="tabs" aria-label="工作区">{tabs.map(([id,icon,label])=><button className={tab===id?'active':''} key={id} disabled={busy} aria-current={tab===id?'page':undefined} onClick={()=>changeTab(id)}><Icon name={icon}/>{label}<span className="count">{listing.summary?.badges?.[id]??0}</span></button>)}</nav>
 
  {!modal&&<ActionFeedback error={error} notice={notice} progress={progress||(refreshing?'正在刷新数据…':'')} onClose={()=>{setError('');setNotice('')}}/>}
  {tab==='admin'&&admin&&!embedded?<section className="panel live-admin"><Suspense fallback={<p>正在加载管理后台…</p>}><Admin api={api} onUpdated={async()=>setMe(await apiRead('/api/me'))}/></Suspense></section>:<div inert={busy||undefined} aria-busy={busy} className={'workspace '+(!editing?'list-mode':'')}>
  {tab==='review'&&!operator&&<section className="panel admin-artwork-preview"><div><strong>验收进度与返修意见</strong><p>{lead?'查看团队交付':'查看本人交付'}；验收通过、退回返修和取消验收由内容负责人或管理员处理。</p></div></section>}
  {editing&&<QueueList items={rows} selected={selected} select={select} query={query} setQuery={changeSearch} scope={query.trim()?'all':editScope} onScopeChange={changeEditScope} pendingCount={listing.summary?.badges?.[tab]??'—'} confirmedCount={listing.summary?.facts_confirmed??'—'} mode={tab} totalCount={listing.summary?.editor_total??'—'} busy={busy} page={listing.page} loading={listing.loading} error={listing.error} onRetry={()=>listing.refresh()} onPage={setEditPage} timeRange={timeRange} dateFrom={dateFrom} dateTo={dateTo} onTime={changeTime} historySearch={()=>{const term=query;changeTab('copyPublication');setListViews(old=>({...old,copyPublication:{...old.copyPublication,state:'',query:term,page:1}}))}}/>}
- {!editing&&<section className="panel" hidden={!!data}>{['tasks','mine','review'].includes(tab)&&<p className="list-refresh-status" role="status">{listRefreshFailed?'自动更新暂时失败，稍后重试；也可点击刷新数据。':'每10秒自动更新 · 切回页面立即更新'}</p>}{listing.error&&<p className="note-box">{listing.error} <Button kind="text small" onClick={()=>listing.refresh()}>重试</Button></p>}<WorkList onHandoffChanged={()=>{void reload().catch(()=>setError('交接已保存，列表刷新失败，请点击刷新数据'))}} page={listing.page} loading={listing.loading} previewArtist={previewArtist} onPreviewArtist={changePreviewArtist} readOnly={previewOnly||tab==='mine'&&admin&&!artist||tab==='review'&&!operator} error={error} key={tab} tab={tab} view={listViews[tab]||{}} setView={(v:any)=>setListViews(old=>({...old,[tab]:v}))} onJump={changeTab} rows={rows} people={people} open={openWork} lead={lead} artist={artist} busy={busy} assign={assign} claim={claim} taskCommand={listTaskCommand} user={user} copyListing={copyListing} register={registerListing}/></section>}
+ {!editing&&<section className="panel" hidden={!!data}>{['tasks','mine','review'].includes(tab)&&<p className="list-refresh-status" role="status">{listRefreshFailed?'自动更新暂时失败，稍后重试；也可点击刷新数据。':'每10秒自动更新 · 切回页面立即更新'}</p>}{listing.error&&<p className="note-box">{listing.error} <Button kind="text small" onClick={()=>listing.refresh()}>重试</Button></p>}<WorkList page={listing.page} loading={listing.loading} previewArtist={previewArtist} onPreviewArtist={changePreviewArtist} readOnly={previewOnly||tab==='mine'&&admin&&!artist||tab==='review'&&!operator} error={error} key={tab} tab={tab} view={listViews[tab]||{}} setView={(v:any)=>setListViews(old=>({...old,[tab]:v}))} onJump={changeTab} rows={rows} people={people} open={openWork} lead={lead} artist={artist} busy={busy} assign={assign} claim={claim} taskCommand={listTaskCommand} user={user} copyListing={copyListing} register={registerListing}/></section>}
 
  <section className="panel editor-shell" inert={detailLoading||undefined} hidden={!editing&&!data} aria-label="内容编辑工作区">{!data||!draft?editing?<div className="empty"><Icon name="box"/><h3>{detailLoading||listing.loading?'正在加载商品资料…':rows.length?'选择左侧商品，开始编辑':editScope==='pending'&&!query&&!site?'待编辑任务已完成':'暂无匹配商品'}</h3><p>{editScope==='pending'?'未完结商品可在全部任务中查看，刊登历史在文案刊登和图片刊登中查询。':'可按商品名称、SKU或站点查找。'}</p>{editScope==='pending'&&<Button kind="soft" onClick={()=>changeEditScope('all')}>查看全部任务</Button>}</div>:null:<>
  <div className={editing?'editor-toolbar':undefined}><div className="product-header"><div className="product-ident"><PreviewThumb id={items.find(x=>x.id===selected)?.thumbnail_id} name={data.item.name}/><div><p className="record-code">{data.item.task_number&&<span className="task-number">任务编号 {data.item.task_number}</span>}{data.item.code}{previewOnly&&<span className="pill neutral">只读预览 · {people.find(p=>p.id===task?.assignee_id)?.name}</span>}<span className="pill green"><Icon name="check"/>选品已通过</span></p><h2>{data.item.name} {task?.urgent&&<span className="pill amber">加急</span>}</h2><div className="product-meta"><span>{data.item.site} {siteNames[data.item.site]} · {languages[data.item.site]}</span><span>{data.item.group_name}</span><span>内容负责人 {items.find(i=>i.id===selected)?.owner_name||data.item.review_snapshot?.['提交运营']?.[0]?.name||'已绑定运营'}</span></div></div></div><div className="header-actions">{!editing&&<Button icon="list" onClick={async()=>{if(pendingReviewSave.current&&!await pendingReviewSave.current())return;closeDetail()}}>返回列表</Button>}{editing?<>{canManage&&<Button icon="edit" disabled={busy} onClick={()=>setModal('reopen')}>修改</Button>}<Button icon="history" onClick={()=>{setModal('history');void loadHistory()}}>版本记录</Button><Button icon="save" disabled={busy||!canEdit} onClick={()=>save()}>保存草稿</Button>
- {canRemove&&<WorkbenchActions label="当前商品更多操作" action="移出工作台" disabled={busy||refreshing}
-  onAction={()=>{setError('');setNotice('');setModal('remove-item')}}/>}
+ {canRemove&&<WorkbenchActions label="当前商品更多操作" disabled={busy||refreshing}
+  actions={[{label:'移出工作台',onSelect:()=>{setError('');setNotice('');setModal('remove-item')}}]}/>}
  </>:publishing&&canEdit?<Button icon="edit" disabled={busy} onClick={()=>reopen('listing')}>修改文案</Button>:null}</div></div>
  {editing?<div className="editor-context-bar"><span className={'pill '+(archived||data.document.facts_version&&!dirty.includes('facts')?'green':'amber')}>{archived?'原流程 · 已验收':data.document.facts_version&&!dirty.includes('facts')?'产品资料已确认':'产品资料待核对'}</span><ModeControl source={data.item.site} mode={data.item.editor_mode} onChange={changeMode} disabled={busy||!canEdit}/>{tab!=='facts'&&<strong>{tab==='listing'?'文案编辑':'图需编辑'}</strong>}<div className="context-links">{tab!=='listing'&&<Button kind="text small" onClick={()=>changeTab('listing',selected)}>文案编辑 →</Button>}{tab!=='brief'&&<Button kind="text small" onClick={()=>changeTab('brief',selected)}>图需编辑 →</Button>}{data.document.listing_version&&<Button kind="text small" onClick={()=>changeTab('copyPublication',selected)}>文案刊登 →</Button>}{task&&<Button kind="text small" onClick={()=>changeTab('tasks',selected)}>制图任务 →</Button>}</div></div>:<div className="locked-content-bar"><Icon name="check"/>{publishing?'刊登内容与操作记录':'图需已确认 · 制作批次 '+task?.batch}</div>}
 
@@ -291,7 +297,9 @@ function App(){
  </section></div>}
  <footer className="page-foot"><span>亚马逊编辑工作台</span><span>{me.environment==='production'?'正式版 · 已连接生产表':'联调版 · 已连接测试表'}</span></footer>
  {factsOpen&&data&&!modal&&<Modal title="产品资料" wide className="shared-facts-modal" onClose={()=>setFactsOpen(false)} footer={<><Button onClick={()=>setFactsOpen(false)}>返回编辑</Button><Button disabled={busy||!canEdit||locked} onClick={()=>save('facts')}>保存草稿</Button><Button kind="primary" disabled={busy||!canEdit||locked} onClick={async()=>{if(await save('facts',true))setFactsOpen(false)}}>确认本品资料</Button></>}><ActionFeedback inside error={error} notice={notice} progress={progress} onClose={()=>setError('')}/>{lockBanner}{factsPage()}</Modal>}
- {removedOpen&&canBrowseRemoved&&<RemovedItems onClose={()=>setRemovedOpen(false)} onRestored={onRestored} onView={viewRestored}/>}
+ {globalDialog==='handoff'&&canOpenHandoff&&<HandoffDialog people={people} viewOnly={handoffMode==='view'} onClose={()=>setGlobalDialog(null)}
+  onChanged={()=>{void reload().catch(()=>setError('交接已保存，列表刷新失败，请点击刷新数据'))}}/>}
+ {globalDialog==='removed'&&canBrowseRemoved&&<RemovedItems onClose={()=>setGlobalDialog(null)} onRestored={onRestored} onView={viewRestored}/>}
  {modal==='remove-item'&&data&&<RemoveItemDialog item={data.item} taskState={task?.state} dirty={dirty.length>0}
   busy={busy} error={error} onDismissError={()=>setError('')}
   onClose={()=>{setModal('');setError('')}} onRemove={removeCurrent}/>}

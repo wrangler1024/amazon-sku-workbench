@@ -2,13 +2,12 @@ import React,{useEffect,useId,useRef,useState} from 'react';
 
 type Props = {
  label: string;
- action: string;
- onAction: () => void;
+ actions: {label: string; onSelect: () => void}[];
  disabled?: boolean;
  header?: boolean;
 };
 
-export default function WorkbenchActions({label,action,onAction,disabled,header}:Props){
+export default function WorkbenchActions({label,actions,disabled,header}:Props){
  const [open,setOpen]=useState(false);
  const root=useRef<HTMLDivElement>(null);
  const trigger=useRef<HTMLButtonElement>(null);
@@ -27,7 +26,11 @@ export default function WorkbenchActions({label,action,onAction,disabled,header}
    {header?'···':'更多'}
   </button>
   <div id={id} className="workbench-overflow-panel" hidden={!open}>
-   <button type="button" disabled={disabled} onClick={()=>{setOpen(false);trigger.current?.focus();onAction()}}>{action}</button>
+   {actions.map(action=><button key={action.label} type="button" disabled={disabled} onClick={()=>{
+    setOpen(false);
+    trigger.current?.focus();
+    action.onSelect();
+   }}>{action.label}</button>)}
   </div>
  </div>;
 }
