@@ -7,8 +7,9 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-from .domain import active_artist, event, fail, project, serial
+from .domain import active_artist, event, fail, is_admin, project, serial
 from .feishu import value
+from .roster_sync import fresh
 
 
 class HandoffChoice(BaseModel):
@@ -25,9 +26,20 @@ class HandoffRequest(BaseModel):
     tasks: list[HandoffChoice] = Field(min_length=1, max_length=1000)
 
 
-def require_lead(user):
-    if "art_lead" not in user["roles"] or not active_artist(user):
-        fail("仅在职美工负责人可办理离职交接", 403)
+def access_mode(c, user, settings):
+    if not user["active"] or not user["internal"] or user.get("read_only_preview") or not fresh(user):
+        return None
+    if (
+        is_admin(user)
+        and c.execute(
+            "SELECT 1 FROM artist_handoff_viewers WHERE environment=%s AND user_id=%s",
+            (settings.environment, user["id"]),
+        ).fetchone()
+    ):
+        return "view"
+    if "art_lead" in user["roles"] and active_artist(user):
+        return "manage"
+    return None
 
 
 TASKS = """
@@ -38,12 +50,24 @@ SCOPE = """w.environment=%(environment)s AND w.removed_at IS NULL
     AND (%(all_groups)s OR w.group_name=ANY(%(groups)s::text[]))"""
 
 
-def scope(user, settings):
-    require_lead(user)
-    return {"environment": settings.environment, "groups": user["groups"], "all_groups": not user["groups"]}
+def scope(c, user, settings, *, write=False):
+    mode = access_mode(c, user, settings)
+    if write and mode != "manage":
+        fail("仅在职美工负责人可办理离职交接", 403)
+    if mode is None:
+        fail("没有离职交接查看权限", 403)
+    # Named viewers use their administrator read scope; leads retain their current group and receipt scope.
+    groups = [] if mode == "view" else user["groups"]
+    return {
+        "environment": settings.environment,
+        "groups": groups,
+        "all_groups": not groups,
+        "viewer": mode == "view",
+        "actor": user["id"],
+    }
 
 
-def legacy_history(c, user, settings, source=None):
+def legacy_history(c, groups, settings, source=None):
     # Completed sets from the Base cutover have no work item or artwork task.
     # Project only the identifying fields; they can never be submitted as choices.
     records = c.execute(
@@ -54,11 +78,11 @@ def legacy_history(c, user, settings, source=None):
         AND (%s::uuid IS NULL OR l.artist_id=%s) ORDER BY l.record_id""",
         (settings.base_id, settings.sku_table_id, source, source),
     ).fetchall()
-    return [r for r in records if not user["groups"] or value(r["group_name"]) in user["groups"]]
+    return [r for r in records if not groups or value(r["group_name"]) in groups]
 
 
-def directory(c, user, settings):
-    args = scope(user, settings)
+def directory(c, user, settings, *, receipt_offset=0, receipt_source=None):
+    args = scope(c, user, settings)
     artists = c.execute(
         f"""SELECT DISTINCT u.id,u.name,u.active {TASKS}
         JOIN users u ON u.id=t.assignee_id WHERE {SCOPE} AND t.state NOT IN ('pool','withdrawn')
@@ -66,17 +90,30 @@ def directory(c, user, settings):
         args,
     ).fetchall()
     recent = c.execute(
-        """SELECT h.id,h.created_at,u.name FROM artist_handoffs h
-        JOIN users u ON u.id=h.source_id WHERE h.environment=%s AND h.lead_id=%s
-        ORDER BY h.created_at DESC,h.id DESC LIMIT 20""",
-        (settings.environment, user["id"]),
+        """SELECT h.id,h.created_at,u.name,lead.name AS lead_name FROM artist_handoffs h
+        JOIN users u ON u.id=h.source_id JOIN users lead ON lead.id=h.lead_id
+        WHERE h.environment=%(environment)s AND (h.lead_id=%(actor)s OR %(viewer)s)
+          AND (%(source)s::uuid IS NULL OR h.source_id=%(source)s)
+        ORDER BY h.created_at DESC,h.id DESC LIMIT 21 OFFSET %(offset)s""",
+        {**args, "source": receipt_source, "offset": receipt_offset},
     ).fetchall()
     by_id = {a["id"]: a for a in artists}
-    for row in legacy_history(c, user, settings):
+    if args["viewer"]:
+        for artist in c.execute(
+            """SELECT DISTINCT u.id,u.name,u.active FROM artist_handoffs h
+            JOIN users u ON u.id=h.source_id WHERE h.environment=%s""",
+            (settings.environment,),
+        ).fetchall():
+            by_id.setdefault(artist["id"], artist)
+    for row in legacy_history(c, args["groups"], settings):
         by_id.setdefault(
             row["artist_id"], {"id": row["artist_id"], "name": row["artist_name"], "active": row["active"]}
         )
-    return {"artists": sorted(by_id.values(), key=lambda a: (a["name"], a["id"])), "recent": recent}
+    return {
+        "artists": sorted(by_id.values(), key=lambda a: (a["name"], a["id"])),
+        "recent": recent[:20],
+        "more_receipts": len(recent) > 20,
+    }
 
 
 def _inventory(c, args):
@@ -151,10 +188,12 @@ def _snapshot(row):
 
 
 def preview(c, user, settings, source):
-    rows = _inventory(c, {**scope(user, settings), "source": source})
+    args = scope(c, user, settings)
+    rows = _inventory(c, {**args, "source": source})
     return {
         "legacy_history": [
-            {k: value(r[k]) for k in ("code", "name", "site")} for r in legacy_history(c, user, settings, source)
+            {k: value(r[k]) for k in ("code", "name", "site")}
+            for r in legacy_history(c, args["groups"], settings, source)
         ],
         "tasks": [
             {
@@ -188,7 +227,7 @@ def preview(c, user, settings, source):
 
 
 def apply(c, user, settings, request):
-    args = {**scope(user, settings), "source": request.source_id}
+    args = {**scope(c, user, settings, write=True), "source": request.source_id}
     ids = [choice.task_id for choice in request.tasks]
     reason = request.reason.strip()
     if not reason or "\x00" in reason or len(ids) != len(set(ids)):
@@ -214,7 +253,7 @@ def apply(c, user, settings, request):
     }
     handoff = uuid4()
     historical = sum(r["state"] == "accepted" for r in rows.values()) + len(
-        legacy_history(c, user, settings, request.source_id)
+        legacy_history(c, args["groups"], settings, request.source_id)
     )
     selected = set(ids)
     deferred = [
@@ -296,12 +335,13 @@ def apply(c, user, settings, request):
 
 
 def receipt(c, user, settings, batch_id):
-    args = scope(user, settings)
+    args = scope(c, user, settings)
     batch = c.execute(
-        """SELECT h.id,h.created_at,h.reason,h.historical_count,h.changed_tasks,h.deferred_tasks,u.name AS source_name
-        FROM artist_handoffs h JOIN users u ON h.source_id=u.id
-        WHERE h.id=%s AND h.lead_id=%s AND h.environment=%s""",
-        (batch_id, user["id"], settings.environment),
+        """SELECT h.id,h.created_at,h.reason,h.historical_count,h.changed_tasks,h.deferred_tasks,
+        u.name AS source_name,lead.name AS lead_name FROM artist_handoffs h JOIN users u ON h.source_id=u.id
+        JOIN users lead ON lead.id=h.lead_id
+        WHERE h.id=%(batch)s AND (h.lead_id=%(actor)s OR %(viewer)s) AND h.environment=%(environment)s""",
+        {**args, "batch": batch_id},
     ).fetchone()
     if not batch:
         fail("交接记录不存在或无权查看", 404)

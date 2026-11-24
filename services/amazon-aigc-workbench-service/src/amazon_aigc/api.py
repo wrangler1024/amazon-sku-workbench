@@ -142,7 +142,7 @@ def create_app(settings=None, db=None):
 
             configured = {p["provider"]: p["enabled"] and p["configured"] for p in status(c)}
             return {
-                "user": serial(user),
+                "user": {**serial(user), "artist_handoff_access": artist_handoff.access_mode(c, user, s)},
                 "environment": s.environment,
                 "base_url": s.feishu_base_origin + "/base/" + s.base_id,
                 "providers": {
@@ -377,9 +377,10 @@ def create_app(settings=None, db=None):
             )
 
     @app.get("/api/artist-handoffs")
-    def handoff_directory(request: Request):
+    def handoff_directory(request: Request, receipt_offset: int = Query(0, ge=0), receipt_source: UUID | None = None):
         with db.connection() as c:
-            return artist_handoff.directory(c, authenticate(c, request), s)
+            return artist_handoff.directory(c, authenticate(c, request), s, receipt_offset=receipt_offset,
+                                           receipt_source=receipt_source)
 
     @app.get("/api/artist-handoffs/preview/{source_id}")
     def preview_artist_handoff(source_id: UUID, request: Request):
@@ -390,7 +391,7 @@ def create_app(settings=None, db=None):
     def apply_artist_handoff(command: artist_handoff.HandoffRequest, request: Request):
         with db.connection() as c:
             user = authenticate(c, request)
-            artist_handoff.require_lead(user)
+            artist_handoff.scope(c, user, s, write=True)
             return idempotent(c, user, request.headers.get("Idempotency-Key"),
                               {"artist_handoff": command.model_dump(mode="json")},
                               lambda: artist_handoff.apply(c, user, s, command))

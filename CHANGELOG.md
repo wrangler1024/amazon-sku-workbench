@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.1 — 2026-11-24
+
+Editor 0.26.1 and API 0.29.1 expose read-only task lists and handoff receipts to individually authorized internal administrators. The grant is scoped by environment and user ID. The API checks handoff write access before idempotent replay. SQL 023 adds the viewer grant table.
+
 ## 0.10.0 — 2026-11-24
 
 Editor 0.26.0 and API 0.29.0 add an artist-lead handoff in the artwork queue. It previews work by artist and market, returns verified unstarted sets to the pool, transfers drafts and revisions on the original task, and records review follow-up. SQL 022 stores the handoff receipt and links it to verified Feishu writebacks.

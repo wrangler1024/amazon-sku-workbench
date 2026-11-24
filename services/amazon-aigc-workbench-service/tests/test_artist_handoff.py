@@ -222,6 +222,59 @@ def test_permissions_stale_upload_and_retry(case):
     assert case.submit([case.choice(pending, "transfer", case.source)]).status_code == 422
 
 
+def test_named_admin_read_access_is_scoped_and_cannot_write(case):
+    base = "/api/artist-handoffs"
+    admin = case.headers("admin")
+    with case.db.connection() as c:
+        case.task(c, "working", "VIEWER-TEST")
+        other = c.execute(
+            "INSERT INTO users(id,name,roles,active,internal) VALUES(%s,'admin',ARRAY['admin'],true,true) RETURNING id",
+            (uuid4(),),
+        ).fetchone()["id"]
+        other_headers = {"Authorization": "Bearer " + new_session(c, other)}
+        c.execute(
+            "INSERT INTO artist_handoff_viewers(environment,user_id) VALUES('other',%s)", (case.users["admin"]["id"],)
+        )
+    row = case.preview()[0]
+    choices = [case.choice(row)]
+    receipt_id = case.submit(choices).json()["id"]
+    assert case.client.get(base, headers=admin).status_code == 403
+    with case.db.connection() as c:
+        c.execute(
+            "INSERT INTO artist_handoff_viewers(environment,user_id) VALUES('test',%s)", (case.users["admin"]["id"],)
+        )
+        foreign_id = uuid4()
+        c.execute(
+            """INSERT INTO artist_handoffs(id,environment,source_id,lead_id,reason,historical_count)
+            VALUES(%s,'other',%s,%s,'scope',0)""",
+            (foreign_id, case.source, case.users["art_lead"]["id"]),
+        )
+    assert case.client.get("/api/me", headers=admin).json()["user"]["artist_handoff_access"] == "view"
+    assert case.client.get("/api/me", headers=case.headers()).json()["user"]["artist_handoff_access"] == "manage"
+    listing = case.client.get(base, headers=admin).json()
+    assert any(a["id"] == str(case.source) for a in listing["artists"])
+    assert [r["id"] for r in listing["recent"]] == [receipt_id]
+    assert case.client.get(base, params={"receipt_source": str(other)}, headers=admin).json()["recent"] == []
+    assert case.client.get(base + "/preview/" + str(case.source), headers=admin).status_code == 200
+    receipt = case.client.get(base + "/" + receipt_id, headers=admin).json()
+    assert receipt["lead_name"] == "art_lead" and receipt["tasks"][0]["code"] == "VIEWER-TEST"
+    assert case.client.get(base + "/" + str(foreign_id), headers=admin).status_code == 404
+    assert case.client.get(base, headers={**admin, "X-Workbench-Preview": "all"}).status_code == 403
+    assert case.client.get(base, headers=other_headers).status_code == 403
+    assert case.client.get(base + "/" + receipt_id, headers=other_headers).status_code == 403
+    assert case.submit(choices, role="admin").status_code == 403
+    with case.db.connection() as c:
+        c.execute("UPDATE users SET roles=ARRAY['admin','art_lead'] WHERE id=%s", (case.users["admin"]["id"],))
+    assert case.submit(choices, role="admin").status_code == 403
+    with case.db.connection() as c:
+        assert c.execute("SELECT count(*) n FROM artist_handoffs WHERE environment='test'").fetchone()["n"] == 1
+        c.execute("UPDATE users SET roles=ARRAY['admin'] WHERE id=%s", (case.users["admin"]["id"],))
+        c.execute(
+            "DELETE FROM artist_handoff_viewers WHERE environment='test' AND user_id=%s", (case.users["admin"]["id"],)
+        )
+    assert case.client.get(base + "/" + receipt_id, headers=admin).status_code == 403
+
+
 def test_handoff_preserves_originals_and_scope_of_reuse(case):
     successor = case.users["successor"]["id"]
     with case.db.connection() as c:
@@ -440,6 +493,27 @@ def test_built_editor_handoff_flow(case):
                 editor.get_by_role("button", name="离职交接", exact=True).click()
                 editor.get_by_role("dialog").get_by_role("button", name="artist ·", exact=False).click()
                 expect(editor.get_by_role("dialog", name="离职交接回执")).to_be_visible()
+                with case.db.connection() as c:
+                    c.execute(
+                        "INSERT INTO artist_handoff_viewers(environment,user_id) VALUES('test',%s)",
+                        (case.users["admin"]["id"],),
+                    )
+                role = "admin"
+                page.reload()
+                editor.get_by_role("button", name="制图任务", exact=False).first.click()
+                editor.get_by_role("button", name="离职交接", exact=True).click()
+                viewer = editor.get_by_role("dialog", name="离职交接（只读）")
+                viewer.get_by_label("离职人员").select_option(str(case.source))
+                expect(viewer.get_by_text("已安排验收跟进 13 套")).to_be_visible()
+                expect(viewer.get_by_role("button", name="确认交接", exact=False)).to_have_count(0)
+                expect(viewer.get_by_role("checkbox")).to_have_count(0)
+                expect(viewer.locator("textarea")).to_have_count(0)
+                expect(viewer.get_by_role("combobox")).to_have_count(1)
+                viewer.get_by_role("button", name="办理人 art_lead", exact=False).click()
+                observer_receipt = editor.get_by_role("dialog", name="离职交接回执")
+                expect(observer_receipt.get_by_text("飞书已回读 · 待分配", exact=True)).to_have_count(16)
+                observer_receipt.get_by_role("button", name="返回清单").click()
+                expect(editor.get_by_role("dialog", name="离职交接（只读）")).to_be_visible()
                 role = "successor"
                 page.reload()
                 editor.get_by_role("button", name="制图任务", exact=False).first.click()

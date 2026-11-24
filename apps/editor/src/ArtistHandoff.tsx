@@ -27,6 +27,8 @@ type Choice = { action: Action; successor: string };
 type Receipt = {
   id: string;
   source_name: string;
+  lead_name: string;
+  reason: string;
   created_at: string;
   historical_count: number;
   deferred_tasks: string[];
@@ -73,29 +75,48 @@ const syncLabels: Record<string, string> = {
 const endpoint = '/api/artist-handoffs';
 const errorText = (e: unknown) => (e instanceof Error ? e.message : '读取失败，请重试');
 
-export default function HandoffEntry({ people, onChanged }: { people: Artist[]; onChanged: () => void }) {
+export default function HandoffEntry({
+  people,
+  viewOnly,
+  onChanged,
+}: {
+  people: Artist[];
+  viewOnly: boolean;
+  onChanged: () => void;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <Button kind="soft" onClick={() => setOpen(true)}>
         离职交接
       </Button>
-      {open && <HandoffDialog people={people} onChanged={onChanged} onClose={() => setOpen(false)} />}
+      {open && (
+        <HandoffDialog
+          people={people}
+          viewOnly={viewOnly}
+          onChanged={onChanged}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }
 
 function HandoffDialog({
   people,
+  viewOnly,
   onChanged,
   onClose,
 }: {
   people: Artist[];
+  viewOnly: boolean;
   onChanged: () => void;
   onClose: () => void;
 }) {
   const [artists, setArtists] = useState<Artist[]>([]),
-    [recent, setRecent] = useState<{ id: string; name: string; created_at: string }[]>([]);
+    [recent, setRecent] = useState<{ id: string; name: string; lead_name: string; created_at: string }[]>([]);
+  const [receiptOffset, setReceiptOffset] = useState(0),
+    [moreReceipts, setMoreReceipts] = useState(false);
   const [source, setSource] = useState(''),
     [tasks, setTasks] = useState<Task[]>([]),
     [choices, setChoices] = useState<Record<string, Choice>>({});
@@ -112,15 +133,21 @@ function HandoffDialog({
     [receiptRefresh, setReceiptRefresh] = useState(0);
   const requestKey = useRef({ body: '', key: '' }),
     sending = useRef(false);
+  const receiptSource = viewOnly ? source : '';
   useEffect(() => {
     let current = true;
     setDirectoryLoading(true);
     setError('');
-    api(endpoint)
+    const params = new URLSearchParams({ receipt_offset: String(receiptOffset) });
+    if (receiptSource) params.set('receipt_source', receiptSource);
+    setRecent([]);
+    setMoreReceipts(false);
+    api(endpoint + '?' + params.toString())
       .then((d) => {
         if (current) {
           setArtists(d.artists);
           setRecent(d.recent);
+          setMoreReceipts(Boolean(d.more_receipts));
         }
       })
       .catch((e) => {
@@ -132,7 +159,7 @@ function HandoffDialog({
     return () => {
       current = false;
     };
-  }, [refresh]);
+  }, [refresh, receiptOffset, receiptSource]);
   useEffect(() => {
     let current = true;
     setTasks([]);
@@ -148,7 +175,7 @@ function HandoffDialog({
         const rows: Task[] = d.tasks;
         const defaults: Record<string, Choice> = {};
         for (const task of rows) {
-          if (['pool', 'transfer', 'follow'].includes(task.disposition))
+          if (!viewOnly && ['pool', 'transfer', 'follow'].includes(task.disposition))
             defaults[task.id] = { action: task.disposition as Action, successor: '' };
         }
         setTasks(rows);
@@ -164,7 +191,7 @@ function HandoffDialog({
     return () => {
       current = false;
     };
-  }, [source, batch, refresh]);
+  }, [source, batch, refresh, viewOnly]);
   useEffect(() => {
     if (!batch) return;
     let current = true;
@@ -175,7 +202,8 @@ function HandoffDialog({
         if (!current) return;
         setReceipt(d);
         setError('');
-        if (d.tasks.some((t) => ['queued', 'running', 'retrying'].includes(t.sync_state))) timer = setTimeout(read, 5000);
+        if (d.tasks.some((t) => ['queued', 'running', 'retrying'].includes(t.sync_state)))
+          timer = setTimeout(read, 5000);
       } catch (e) {
         if (current) setError(errorText(e));
       }
@@ -199,6 +227,7 @@ function HandoffDialog({
   }
   async function submit() {
     if (
+      viewOnly ||
       sending.current ||
       needsArtist ||
       !reason.trim() ||
@@ -241,8 +270,20 @@ function HandoffDialog({
   const footer = batch ? (
     <>
       <Button onClick={() => setReceiptRefresh((n) => n + 1)}>刷新回执</Button>
-      <Button onClick={onClose}>完成</Button>
+      {viewOnly && (
+        <Button
+          onClick={() => {
+            setReceipt(null);
+            setBatch('');
+          }}
+        >
+          返回清单
+        </Button>
+      )}
+      <Button onClick={onClose}>{viewOnly ? '关闭' : '完成'}</Button>
     </>
+  ) : viewOnly ? (
+    <Button onClick={onClose}>关闭</Button>
   ) : (
     <>
       <Button disabled={busy} onClick={onClose}>
@@ -268,7 +309,7 @@ function HandoffDialog({
   return (
     <Modal
       wide
-      title={batch ? '离职交接回执' : '离职交接'}
+      title={batch ? '离职交接回执' : viewOnly ? '离职交接（只读）' : '离职交接'}
       className="artist-handoff"
       onClose={() => {
         if (!sending.current) onClose();
@@ -297,8 +338,15 @@ function HandoffDialog({
         <>
           <label className="field">
             离职人员
-            <select value={source} disabled={busy} onChange={(e) => setSource(e.target.value)}>
-              <option value="">选择有制图任务的美工</option>
+            <select
+              value={source}
+              disabled={busy}
+              onChange={(e) => {
+                setReceiptOffset(0);
+                setSource(e.target.value);
+              }}
+            >
+              <option value="">{viewOnly ? '选择美工查看清单与回执' : '选择有制图任务的美工'}</option>
               {artists.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name}
@@ -308,16 +356,36 @@ function HandoffDialog({
             </select>
           </label>
           {loading && <p role="status">正在读取…</p>}
-          {!source && recent.length > 0 && (
+          {(!source || viewOnly) && (viewOnly || recent.length > 0 || receiptOffset > 0) && (
             <section>
-              <h3>最近办理</h3>
+              <h3>{viewOnly ? '交接回执' : '最近办理'}</h3>
+              {!directoryLoading && !error && !recent.length && (
+                <p>{source ? '该人员暂无交接回执。' : '暂无交接回执。'}</p>
+              )}
               {recent.map((r) => (
                 <div key={r.id}>
                   <Button kind="text" onClick={() => setBatch(r.id)}>
                     {r.name} · {dateText(r.created_at)}
+                    {viewOnly && ' · 办理人 ' + r.lead_name}
                   </Button>
                 </div>
               ))}
+              {(receiptOffset > 0 || moreReceipts) && (
+                <div className="live-actions">
+                  <Button
+                    disabled={directoryLoading || receiptOffset === 0}
+                    onClick={() => setReceiptOffset((n) => n - 20)}
+                  >
+                    上一页回执
+                  </Button>
+                  <Button
+                    disabled={directoryLoading || !moreReceipts}
+                    onClick={() => setReceiptOffset((n) => n + 20)}
+                  >
+                    下一页回执
+                  </Button>
+                </div>
+              )}
             </section>
           )}
           {!loading && source && !tasks.length && !legacy.length && !error && (
@@ -343,7 +411,7 @@ function HandoffDialog({
                     <summary>
                       {title} <strong>{rows.length} 套</strong>
                     </summary>
-                    {category === 'transfer' && rows.length > 1 && (
+                    {!viewOnly && category === 'transfer' && rows.length > 1 && (
                       <label className="handoff-bulk">
                         统一接手美工
                         <select
@@ -403,7 +471,7 @@ function HandoffDialog({
                           )}
                           {category === 'check' && <small>请核实商品状态、验收负责人和站点记录。</small>}
                         </div>
-                        {choices[t.id] && (
+                        {!viewOnly && choices[t.id] && (
                           <div className="handoff-options">
                             <select
                               aria-label={t.code + ' 处理方式'}
@@ -446,21 +514,23 @@ function HandoffDialog({
                   </details>
                 );
               })}
-              {!!poolCount && (
+              {!viewOnly && !!poolCount && (
                 <label className="handoff-confirm">
                   <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
                   已逐套核实拟退池的 {poolCount} 套没有本地源文件或其他未上传成果。
                 </label>
               )}
-              <label className="field">
-                交接原因或资料交接说明
-                <textarea
-                  maxLength={500}
-                  rows={2}
-                  value={reason}
-                  onChange={(e) => setReason(e.target.value)}
-                />
-              </label>
+              {!viewOnly && (
+                <label className="field">
+                  交接原因或资料交接说明
+                  <textarea
+                    maxLength={500}
+                    rows={2}
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                  />
+                </label>
+              )}
               {choicesForWrite.length > 1000 && (
                 <p role="alert">每次可交接 1000 套，请将其余任务先设为暂缓。</p>
               )}
@@ -477,6 +547,9 @@ function ReceiptView({ receipt }: { receipt: Receipt }) {
   return (
     <section>
       <h3>{receipt.source_name}</h3>
+      <p>
+        办理人 · {receipt.lead_name}　交接原因 · {receipt.reason}
+      </p>
       <p>
         {dateText(receipt.created_at)} · 退池 {counts('pool')} 套 · 转交 {counts('transfer')} 套 · 跟进验收{' '}
         {counts('follow')} 套 · 已验收历史 {receipt.historical_count} 套
