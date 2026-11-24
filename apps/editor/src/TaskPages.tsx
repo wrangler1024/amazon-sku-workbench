@@ -13,7 +13,7 @@ import {briefFields,briefImageCount} from './briefHelpers';
 import {positionThumbnailPreview} from './thumbnailPreview';
 function handoffHistoryLabel(detail:any) {
  const action:Record<string,string>={pool:'退回公共池',transfer:'转给 '+(detail.successor_name||'接手美工'),follow:'跟进验收'};
- return ['离职交接',detail.source_name,action[detail.action],detail.reason].filter(Boolean).join(' · ');
+ return ['美工离职交接',detail.source_name,action[detail.action],detail.reason].filter(Boolean).join(' · ');
 }
 export function Thumb({id}:any){return id?<SecureImage className="thumb" src={'/api/assets/'+id+'?size=thumbnail'} alt="商品图片"/>:<div className="thumb mini-illustration" aria-label="商品"><Icon name="box"/></div>}
 export function PreviewThumb({id,name,variant='button'}:any){

@@ -53,9 +53,9 @@ SCOPE = """w.environment=%(environment)s AND w.removed_at IS NULL
 def scope(c, user, settings, *, write=False):
     mode = access_mode(c, user, settings)
     if write and mode != "manage":
-        fail("仅在职美工负责人可办理离职交接", 403)
+        fail("美工离职交接仅限在职美工负责人办理", 403)
     if mode is None:
-        fail("没有离职交接查看权限", 403)
+        fail("没有查看美工离职交接的权限", 403)
     # Named viewers use their administrator read scope; leads retain their current group and receipt scope.
     groups = [] if mode == "view" else user["groups"]
     return {

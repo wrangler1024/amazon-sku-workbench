@@ -76,7 +76,7 @@ function App(){
  const canOpenHandoff=!previewOnly&&(handoffMode==='manage'||handoffMode==='view');
  const headerActions=[];
  if(canBrowseRemoved)headerActions.push({label:'已移除商品',onSelect:()=>setGlobalDialog('removed')});
- if(canOpenHandoff)headerActions.push({label:'离职交接',onSelect:()=>setGlobalDialog('handoff')});
+ if(canOpenHandoff)headerActions.push({label:'美工离职交接',onSelect:()=>setGlobalDialog('handoff')});
  const canRemove=canBrowseRemoved&&(admin||user?.groups?.includes(data?.item.group_name));
  const task=data?.tasks.find((t:any)=>!['accepted','withdrawn'].includes(t.state))||data?.tasks[0],locked=!!task&&!['accepted','withdrawn'].includes(task.state),canManage=!!data&&(admin||data.item.owner_id===user?.id),publishing=tab.endsWith('Publication'),editing=editorTabs.includes(tab),archived=!!data&&editing&&legacyArchived(data,tab),canEdit=canManage&&!archived;
  const [refreshing,setRefreshing]=useState(false),[connected,setConnected]=useState(true);

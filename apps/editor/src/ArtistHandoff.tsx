@@ -282,7 +282,7 @@ export default function HandoffDialog({
   return (
     <Modal
       wide
-      title={batch ? '离职交接回执' : viewOnly ? '离职交接（只读）' : '离职交接'}
+      title={batch ? '美工离职交接回执' : viewOnly ? '美工离职交接（只读）' : '美工离职交接'}
       className="artist-handoff"
       onClose={() => {
         if (!sending.current) onClose();
@@ -310,7 +310,7 @@ export default function HandoffDialog({
       ) : (
         <>
           <label className="field">
-            离职人员
+            离职美工
             <select
               value={source}
               disabled={busy}

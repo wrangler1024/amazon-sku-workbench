@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.3 — 2026-11-24
+
+Editor 0.26.3 names the header action, dialogs and task history “美工离职交接”. API 0.29.2 uses the same name in its permission messages.
+
 ## 0.10.2 — 2026-11-24
 
 Editor 0.26.2 moves the artist handoff into the header menu beside Refresh. Art leads can open handoffs from this menu, and authorized viewers can open the read-only list and receipts.
