@@ -1,4 +1,5 @@
 import os
+from contextlib import contextmanager
 from uuid import uuid4
 
 import pytest
@@ -7,8 +8,8 @@ from psycopg.types.json import Jsonb
 from amazon_aigc.db import Database
 
 
-@pytest.fixture(scope="session")
-def db():
+@contextmanager
+def disposable_database():
     # Tests use an isolated schema and never truncate the integration schema.
     url = os.environ.get("AIGC_TEST_DATABASE_URL", os.environ.get("DATABASE_URL"))
     if not url:
@@ -23,10 +24,18 @@ def db():
         c.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
     database = Database(url + "?options=-csearch_path%3D" + schema)
     database.migrate()
-    yield database
-    database.close()
-    with psycopg.connect(url) as c:
-        c.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+    try:
+        yield database
+    finally:
+        database.close()
+        with psycopg.connect(url) as c:
+            c.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+@pytest.fixture(scope="session")
+def db():
+    with disposable_database() as database:
+        yield database
 
 
 @pytest.fixture

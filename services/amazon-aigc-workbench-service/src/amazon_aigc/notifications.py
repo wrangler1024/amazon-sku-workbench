@@ -57,6 +57,12 @@ def enqueue_event(c, event_id, item_id, actor, action, detail):
         "artwork.review": [task["assignee_id"]],
         "artwork.cancel-review": [task["assignee_id"]],
     }.get(action, [])
+    if action == "artwork.review" and detail.get("result") == "rejected":
+        tracker = c.execute("""SELECT h.lead_id FROM artist_handoff_tasks l JOIN artist_handoffs h ON h.id=l.handoff_id
+            WHERE l.task_id=%s AND l.action='follow' AND h.source_id=%s ORDER BY h.created_at DESC LIMIT 1""",
+            (task["id"],task["assignee_id"])).fetchone()
+        if tracker:
+            recipients.append(tracker["lead_id"])
     maker = c.execute("SELECT name FROM users WHERE id=%s", (task["assignee_id"],)).fetchone()
     market = detail.get("site") if detail.get("site") in task["market_sites"] else None
     child = c.execute("SELECT * FROM artwork_task_markets WHERE task_id=%s AND site=%s", (task["id"], market)).fetchone() if market else None

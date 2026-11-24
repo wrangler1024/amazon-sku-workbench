@@ -25,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from psycopg import IntegrityError
 
-from . import __version__, work_item_removals
+from . import __version__, artist_handoff, work_item_removals
 from .asset_storage import StorageError, asset_path, publish_bytes
 from .auth import COOKIE, authenticate, new_session
 from .config import settings as load_settings
@@ -375,6 +375,30 @@ def create_app(settings=None, db=None):
                 {"item": str(item_id), "action": action, **command.model_dump()},
                 lambda: funcs[action](c, user, item_id, command.revision, command.data),
             )
+
+    @app.get("/api/artist-handoffs")
+    def handoff_directory(request: Request):
+        with db.connection() as c:
+            return artist_handoff.directory(c, authenticate(c, request), s)
+
+    @app.get("/api/artist-handoffs/preview/{source_id}")
+    def preview_artist_handoff(source_id: UUID, request: Request):
+        with db.connection() as c:
+            return artist_handoff.preview(c, authenticate(c, request), s, source_id)
+
+    @app.post("/api/artist-handoffs")
+    def apply_artist_handoff(command: artist_handoff.HandoffRequest, request: Request):
+        with db.connection() as c:
+            user = authenticate(c, request)
+            artist_handoff.require_lead(user)
+            return idempotent(c, user, request.headers.get("Idempotency-Key"),
+                              {"artist_handoff": command.model_dump(mode="json")},
+                              lambda: artist_handoff.apply(c, user, s, command))
+
+    @app.get("/api/artist-handoffs/{handoff_id}")
+    def artist_handoff_receipt(handoff_id: UUID, request: Request):
+        with db.connection() as c:
+            return artist_handoff.receipt(c, authenticate(c, request), s, handoff_id)
 
     @app.post("/api/artwork/assign")
     def assign(command: dict, request: Request):

@@ -1,5 +1,5 @@
 {
-  "bundle": "0.9.1",
+  "bundle": "0.10.0",
   "components": {
     "review": {
       "version": "0.74.0",
@@ -7,14 +7,14 @@
       "tag": "review/v0.74.0"
     },
     "editor": {
-      "version": "0.25.1",
+      "version": "0.26.0",
       "path": "apps/editor",
-      "tag": "editor/v0.25.1"
+      "tag": "editor/v0.26.0"
     },
     "api": {
-      "version": "0.28.0",
+      "version": "0.29.0",
       "path": "services/amazon-aigc-workbench-service",
-      "tag": "api/v0.28.0"
+      "tag": "api/v0.29.0"
     },
     "fbacc": {
       "version": "0.3.1",
@@ -30,8 +30,8 @@
     }
   },
   "compatibility": {
-    "editor": "0.25.1",
-    "api": "0.28.0",
-    "database_migration": "021_work_item_removals.sql"
+    "editor": "0.26.0",
+    "api": "0.29.0",
+    "database_migration": "022_artist_handoffs.sql"
   }
 }

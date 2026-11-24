@@ -20,15 +20,16 @@ def _assets(c, user, task, value, *, expected=None):
         ids = [str(UUID(str(a))) for a in value]
     except (ValueError, TypeError):
         fail("图片编号无效", 422)
-    rows = c.execute("SELECT * FROM assets WHERE id=ANY(%s::uuid[]) AND work_item_id=%s", (ids, task["work_item_id"])).fetchall() if ids else []
+    rows = c.execute("""SELECT a.sha256,a.mime,
+        (a.uploaded_by=%(user)s OR EXISTS(SELECT 1 FROM artwork_deliveries d JOIN artwork_tasks t ON t.id=d.task_id
+          WHERE t.document_id=%(doc)s AND a.id=ANY(d.asset_ids)) OR EXISTS(SELECT 1 FROM artist_handoff_tasks h
+          WHERE h.task_id=%(task)s AND h.successor_id=%(user)s AND a.id=ANY(h.asset_ids))) AS usable
+        FROM assets a WHERE a.id=ANY(%(ids)s::uuid[]) AND a.work_item_id=%(item)s""",
+        {"user":user["id"],"doc":task["document_id"],"task":task["id"],"ids":ids,"item":task["work_item_id"]}).fetchall() if ids else []
     if len(rows) != len(ids) or len({a["sha256"] for a in rows}) != len(ids) or any(not a["mime"].startswith("image/") for a in rows):
         fail("存在无权限、重复或无效图片", 422)
-    for asset in rows:
-        if str(asset["uploaded_by"]) == str(user["id"]):
-            continue
-        reused = c.execute("SELECT 1 FROM artwork_deliveries d JOIN artwork_tasks t ON t.id=d.task_id WHERE t.document_id=%s AND %s=ANY(d.asset_ids)", (task["document_id"], asset["id"])).fetchone()
-        if not reused:
-            fail("只能使用本人上传或本商品先前交付的原图", 403)
+    if any(not a["usable"] for a in rows):
+        fail("可使用本人上传、本任务交接或本商品先前交付的原图", 403)
     return ids
 
 
@@ -38,7 +39,19 @@ def _aggregate(c, task, item):
     state = "accepted" if states == {"accepted"} else next(s for s in ("pending", "revision", "working", "waiting") if s in states)
     primary = next((r["current_delivery_id"] for r in rows if r["site"] == item["site"]), None)
     first = "rejected" if any(r["first_review_result"] == "rejected" for r in rows) else "accepted" if all(r["first_review_result"] == "accepted" for r in rows) else None
-    c.execute("UPDATE artwork_tasks SET state=%s,current_delivery_id=%s,first_review_result=%s,revision=revision+1 WHERE id=%s", (state, primary, first, task["id"]))
+    artist = task["first_review_artist_id"]
+    if first != task["first_review_result"]:
+        # The maker of the first rejected site (or last first-pass approval)
+        # owns the aggregate verdict even when the task has since been handed over.
+        decision = c.execute("""SELECT delivered_by FROM (
+            SELECT DISTINCT ON (marketplace) delivered_by,result,reviewed_at,version FROM artwork_deliveries
+            WHERE task_id=%s AND result IS NOT NULL ORDER BY marketplace,reviewed_at,version
+            ) verdicts WHERE result=%s ORDER BY
+            CASE WHEN result='rejected' THEN reviewed_at END ASC,reviewed_at DESC,version LIMIT 1""",
+            (task["id"],first)).fetchone() if first else None
+        artist = decision["delivered_by"] if decision else None
+    c.execute("""UPDATE artwork_tasks SET state=%s,current_delivery_id=%s,first_review_result=%s,
+              first_review_artist_id=%s,revision=revision+1 WHERE id=%s""", (state,primary,first,artist,task["id"]))
     return state
 
 
@@ -78,7 +91,7 @@ def command(c, user, task, item, action, revision, data):
         if not set(user["roles"]) & {"admin", "operator", "supervisor"}:
             fail("验收操作由内容负责人或管理员处理", 403)
         get_item(c, user, task["work_item_id"], True)
-        if owned:
+        if owned or current and current["delivered_by"] == user["id"]:
             fail("不能验收本人制作的图片", 403)
         if not current or str(data.get("delivery_id", current["id"])) != str(current["id"]):
             fail("本站交付版本已更新，请重新读取")

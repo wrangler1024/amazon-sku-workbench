@@ -76,13 +76,13 @@ def artist_rows(c):
       WITH decisions AS (
         SELECT artist_id,result FROM legacy_first_reviews
         UNION ALL
-        SELECT t.assignee_id,t.first_review_result FROM artwork_tasks t
+        SELECT coalesce(t.first_review_artist_id,t.assignee_id),t.first_review_result FROM artwork_tasks t
         JOIN content_documents d ON d.id=t.document_id
         WHERE t.first_review_result IN ('accepted','rejected') AND NOT (
           t.legacy_takeover AND EXISTS (
             SELECT 1 FROM legacy_migration_records l JOIN legacy_first_reviews f
               ON (f.base_id,f.table_id,f.record_id)=(l.base_id,l.table_id,l.record_id)
-            WHERE l.work_item_id=d.work_item_id AND f.artist_id=t.assignee_id
+            WHERE l.work_item_id=d.work_item_id AND f.artist_id=coalesce(t.first_review_artist_id,t.assignee_id)
           )
         )
       ) SELECT artist_id,count(*) AS reviewed,count(*) FILTER(WHERE result='accepted') AS passed

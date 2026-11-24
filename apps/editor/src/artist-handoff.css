@@ -1,0 +1,62 @@
+.artist-handoff.live-wide-modal {
+  width: min(920px, calc(100vw - 24px));
+}
+.artist-handoff .modal-body {
+  display: grid;
+  gap: 12px;
+}
+.handoff-plan {
+  display: grid;
+  gap: 14px;
+  border: 0;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+}
+.handoff-plan details {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.handoff-plan summary {
+  cursor: pointer;
+  padding: 12px;
+  font-weight: 650;
+}
+.handoff-plan summary strong {
+  color: var(--accent);
+  margin-left: 6px;
+}
+.handoff-task {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding: 9px 12px;
+}
+.handoff-task small {
+  display: block;
+  color: var(--muted);
+}
+.handoff-options,
+.handoff-confirm {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.handoff-confirm input {
+  width: auto;
+}
+.handoff-bulk {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.handoff-plan select,
+.artist-handoff .field select {
+  max-width: 100%;
+}

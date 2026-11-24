@@ -137,8 +137,12 @@ def event(c, item_id, user, action, detail):
         enqueue_event(c, row["id"], item_id, user, action, detail)
 
 
-def project(c, item_id):
-    c.execute("INSERT INTO sync_outbox(work_item_id,payload) VALUES(%s,%s)", (item_id, Jsonb({"refresh": True})))
+def project(c, item_id, *, artist_handoff=False):
+    payload = {"refresh": True}
+    if artist_handoff:
+        payload["artist_handoff"] = True
+    return c.execute("INSERT INTO sync_outbox(work_item_id,payload) VALUES(%s,%s) RETURNING id",
+                     (item_id, Jsonb(payload))).fetchone()["id"]
 
 
 def idempotent(c, user, key, request, operation):
@@ -195,9 +199,11 @@ def detail(c, user, item_id, compact=False):
         ("SELECT * FROM content_versions WHERE document_id=%s AND (id=ANY(%s) OR id IN (SELECT brief_version FROM artwork_tasks WHERE document_id=%s ORDER BY batch DESC LIMIT 1)) ORDER BY created_at DESC" if compact else "SELECT * FROM content_versions WHERE document_id=%s ORDER BY created_at DESC"),
         (doc["id"],[v for v in [doc["facts_version"],doc["listing_version"],doc["brief_version"]] if v],doc["id"]) if compact else (doc["id"],)
     ).fetchall()
-    tasks = c.execute("SELECT * FROM artwork_tasks WHERE document_id=%s ORDER BY batch DESC", (doc["id"],)).fetchall()
+    tasks = c.execute("""SELECT t.*,u.name AS assignee_name FROM artwork_tasks t LEFT JOIN users u ON u.id=t.assignee_id
+                         WHERE t.document_id=%s ORDER BY t.batch DESC""", (doc["id"],)).fetchall()
     deliveries = c.execute(
-        "SELECT d.* FROM artwork_deliveries d JOIN artwork_tasks t ON t.id=d.task_id WHERE t.document_id=%s ORDER BY d.delivered_at DESC",
+        """SELECT d.*,u.name AS delivered_by_name FROM artwork_deliveries d JOIN artwork_tasks t ON t.id=d.task_id
+           JOIN users u ON u.id=d.delivered_by WHERE t.document_id=%s ORDER BY d.delivered_at DESC""",
         (doc["id"],),
     ).fetchall()
     publications = c.execute(
@@ -266,6 +272,10 @@ def detail(c, user, item_id, compact=False):
             "publication_targets": c.execute("SELECT * FROM publication_targets WHERE document_id=%s", (doc["id"],)).fetchall(),
             "market_editing": market_editing(doc, item, markets),
             "task_markets": task_markets,
+            "handoff_asset_ids": [r["id"] for r in c.execute(
+                """SELECT DISTINCT unnest(asset_ids) AS id FROM artist_handoff_tasks
+                   WHERE task_id=%s AND successor_id=%s ORDER BY id""", (tasks[0]["id"], user["id"])
+            ).fetchall()] if tasks and user["id"] == tasks[0]["assignee_id"] else [],
             "compact": compact,
             "brief_policy": brief_rules,
             "source_identity": identifiers,
@@ -624,6 +634,9 @@ def task_command(c, user, task_id, action, revision, data):
             fail("仅执行美工可退回", 403)
         if t["state"] != "waiting" or not str(data.get("reason", "")).strip():
             fail("仅未开工任务可退回，并需填写原因")
+        if c.execute("""SELECT 1 FROM artist_handoff_tasks WHERE task_id=%s AND successor_id=%s
+                        AND cardinality(asset_ids)>0 LIMIT 1""", (task_id,user["id"])).fetchone():
+            fail("此任务已有交接原文件，请由美工负责人安排接手人")
         c.execute(
             "UPDATE artwork_tasks SET state='pool',assignee_id=NULL,assigned_by=NULL,assigned_at=NULL WHERE id=%s",
             (task_id,),
@@ -646,8 +659,10 @@ def task_command(c, user, task_id, action, revision, data):
         except (ValueError, TypeError):
             fail("图片编号无效", 422)
         images = c.execute(
-            "SELECT * FROM assets WHERE id=ANY(%s::uuid[]) AND work_item_id=%s AND uploaded_by=%s",
-            (ids, t["work_item_id"], user["id"]),
+            """SELECT a.* FROM assets a WHERE a.id=ANY(%s::uuid[]) AND a.work_item_id=%s AND
+               (a.uploaded_by=%s OR EXISTS (SELECT 1 FROM artist_handoff_tasks h
+                WHERE h.task_id=%s AND h.successor_id=%s AND a.id=ANY(h.asset_ids)))""",
+            (ids, t["work_item_id"], user["id"], t["id"], user["id"]),
         ).fetchall()
         if (
             len(images) != len(ids)
@@ -671,6 +686,8 @@ def task_command(c, user, task_id, action, revision, data):
         if t["state"] != "pending":
             fail("仅待验收图稿可填写意见或验收")
         delivery = c.execute("SELECT * FROM artwork_deliveries WHERE id=%s", (t["current_delivery_id"],)).fetchone()
+        if delivery["delivered_by"] == user["id"]:
+            fail("不能验收本人制作的图片", 403)
         if str(data.get("delivery_id", delivery["id"])) != str(delivery["id"]):
             fail("交付版本已更新，请刷新")
         notes = data.get("image_notes", delivery["image_notes"])
@@ -699,8 +716,10 @@ def task_command(c, user, task_id, action, revision, data):
                 (result, user["id"], delivery["id"]),
             )
             c.execute(
-                "UPDATE artwork_tasks SET state=%s,first_review_result=CASE WHEN legacy_takeover THEN first_review_result ELSE coalesce(first_review_result,%s) END WHERE id=%s",
-                ("accepted" if result == "accepted" else "revision", result, task_id),
+                """UPDATE artwork_tasks SET state=%s,first_review_artist_id=CASE WHEN NOT legacy_takeover
+                    AND first_review_result IS NULL THEN %s ELSE first_review_artist_id END,
+                    first_review_result=CASE WHEN legacy_takeover THEN first_review_result ELSE coalesce(first_review_result,%s) END WHERE id=%s""",
+                ("accepted" if result == "accepted" else "revision", delivery["delivered_by"], result, task_id),
             )
     elif action == "cancel-review":
         get_item(c, user, t["work_item_id"], True)
@@ -737,12 +756,13 @@ def task_command(c, user, task_id, action, revision, data):
             (delivery["id"],),
         )
         first = c.execute(
-            "SELECT result FROM artwork_deliveries WHERE task_id=%s AND result IS NOT NULL ORDER BY reviewed_at,version LIMIT 1",
+            "SELECT result,delivered_by FROM artwork_deliveries WHERE task_id=%s AND result IS NOT NULL ORDER BY reviewed_at,version LIMIT 1",
             (task_id,),
         ).fetchone()
         c.execute(
-            "UPDATE artwork_tasks SET state='pending',first_review_result=CASE WHEN legacy_takeover THEN NULL ELSE %s END WHERE id=%s",
-            (first["result"] if first else None, task_id),
+            """UPDATE artwork_tasks SET state='pending',first_review_result=CASE WHEN legacy_takeover THEN NULL ELSE %s END,
+               first_review_artist_id=CASE WHEN legacy_takeover THEN NULL ELSE %s::uuid END WHERE id=%s""",
+            (first["result"] if first else None, first["delivered_by"] if first else None, task_id),
         )
     else:
         fail("未知操作", 404)

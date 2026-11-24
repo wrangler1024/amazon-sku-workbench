@@ -773,13 +773,17 @@ def sync_outbox(db, gateway):
                     if not legacy or legacy["cohort"] != "active":
                         raise RuntimeError("Legacy reference projection requires an active takeover")
                     fields = {k: fields[k] for k in ("编辑资料", "刊登状态")}
+                handoff = row["payload"].get("artist_handoff")
+                if handoff and fields.get("制图状态") != ["待分配"] and not fields.get("美工"):
+                    raise RuntimeError("交接任务缺少飞书美工身份映射")
                 gateway.update(binding["record_id"], fields)
                 # Field readback validates that text was not silently dropped/truncated.
                 target = gateway.record(binding["record_id"]) if hasattr(gateway, "record") else next((r for r in gateway.records(gateway.s.sku_table_id) if r["record_id"] == binding["record_id"]), None)
                 verify_projection(target, fields)
                 c.execute(
-                    "UPDATE sync_outbox SET state='succeeded',attempts=attempts+1,error=NULL,finished_at=now() WHERE id=%s",
-                    (row["id"],),
+                    """UPDATE sync_outbox SET state='succeeded',attempts=attempts+1,error=NULL,finished_at=now(),
+                       payload=payload || %s WHERE id=%s""",
+                    (Jsonb({"verified_artwork_state": value(target.get("制图状态"))} if handoff else {}), row["id"]),
                 )
                 processed += 1
             except Exception as e:  # noqa: BLE001 -- Isolate job/resource failures and return a sanitized result.
