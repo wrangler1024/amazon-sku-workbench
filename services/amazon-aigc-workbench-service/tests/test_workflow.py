@@ -37,10 +37,10 @@ LISTING = {
 }
 
 
-def prepare(db, user, item, section, body):
+def prepare(db, user, item, section, body, *, confirm=True):
     with db.connection() as c:
         r = detail(c, user, item)["document"]["revision"]
-        return write_document(c, user, item, DocumentWrite(revision=r, section=section, body=body, confirm=True))
+        return write_document(c, user, item, DocumentWrite(revision=r, section=section, body=body, confirm=confirm))
 
 
 def pool(db, setup):

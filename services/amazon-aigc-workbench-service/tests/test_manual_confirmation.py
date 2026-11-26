@@ -6,6 +6,7 @@ from test_workflow import BRIEF, FACTS, LISTING, prepare
 from amazon_aigc.config import Settings
 from amazon_aigc.domain import detail, publish_brief, publish_listing, task_command
 from amazon_aigc.jobs import enqueue
+from amazon_aigc.listing_keywords import REQUIRED as KEYWORDS_REQUIRED
 from amazon_aigc.publication import image_receipt, withdraw_registration
 from amazon_aigc.schemas import JobRequest
 from amazon_aigc.workbench_query import workbench_page, workbench_summary
@@ -71,11 +72,23 @@ def test_ai_requires_confirmed_facts_even_after_manual_confirmation(db, setup, m
     with db.connection() as c:
         assert c.execute("SELECT count(*) n FROM jobs WHERE work_item_id=%s", (item,)).fetchone()["n"] == 0
     d = prepare(db, user, item, "facts", FACTS)
+    if section == "listing":
+        for invalid in ("", " ，；\u200b", "Keyword,Search Volume\nTBD,100"):
+            d = prepare(db, user, item, "keywords", invalid, confirm=False)
+            with pytest.raises(HTTPException) as error, db.connection() as c:
+                enqueue(c, user, item, JobRequest(revision=d["document"]["revision"], kind="model",
+                    payload={"provider": provider, "task": section, "keywords": "forged"}), settings)
+            assert error.value.status_code == 422 and error.value.detail == KEYWORDS_REQUIRED
+        assert not calls
+        with db.connection() as c:
+            assert c.execute("SELECT count(*) n FROM jobs WHERE work_item_id=%s", (item,)).fetchone()["n"] == 0
+        d = prepare(db, user, item, "keywords", "drawer organizer", confirm=False)
     with db.connection() as c:
         result = enqueue(c, user, item, JobRequest(kind="model", revision=d["document"]["revision"],
                                                   payload={"provider": provider, "task": section}), settings)
         job = c.execute("SELECT * FROM jobs WHERE id=%s", (result["job_id"],)).fetchone()
         assert job["payload"]["context"]["facts"]["sales_name"] == FACTS["sales_name"]
+        assert job["payload"]["context"]["keywords"] == ("drawer organizer" if section == "listing" else "")
         assert detail(c, user, item)["document"]["facts_version"]
         # This test verifies admission only; leave no runnable model work for
         # subsequent worker tests sharing the isolated session schema.

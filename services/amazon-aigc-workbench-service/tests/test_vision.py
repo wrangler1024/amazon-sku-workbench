@@ -295,6 +295,7 @@ def test_resume_images_and_explicit_text_only_are_distinct(db, setup, tmp_path, 
     users, item, _ = setup
     user = users["operator"]
     prepare(db, user, item, "facts", FACTS)
+    prepare(db, user, item, "keywords", "drawer organizer", confirm=False)
     settings = Settings(database_url="postgresql://unused/test", storage_root=tmp_path, model_enabled=True)
     monkeypatch.setattr("amazon_aigc.provider_config.runtime", lambda c, s, p: s)
     monkeypatch.setattr(vision, "candidates", lambda c, j: [{**row(), "error": "test missing image"}])

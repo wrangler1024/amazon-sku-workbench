@@ -5,10 +5,12 @@ from fastapi import HTTPException
 from test_unified_artwork import image
 from test_workflow import FACTS, LISTING, prepare
 
+from amazon_aigc.config import Settings
 from amazon_aigc.domain import detail, idempotent, task_command, write_document
+from amazon_aigc.jobs import enqueue
 from amazon_aigc.market_editor import TARGETS, confirm, save, set_mode
 from amazon_aigc.publication import image_receipt, publish_listing, withdraw_registration
-from amazon_aigc.schemas import DocumentWrite
+from amazon_aigc.schemas import DocumentWrite, JobRequest
 from amazon_aigc.workbench_query import workbench_page
 
 BRIEF = {"product": "两个合成托盘", "selling_points": "大小搭配", "visual_focus": "实际包含物", "plans": [{"purpose": "白底主图", "composition": "两个托盘纯白底", "text": ""}, {"purpose": "材质", "composition": "细节", "text": "真实材质"}]}
@@ -63,6 +65,21 @@ def test_other_sources_cannot_enable_plan(db, setup, site):
     with pytest.raises(HTTPException), db.connection() as c:
         c.execute("UPDATE work_items SET site=%s WHERE id=%s", (site, item))
         set_mode(c, users["operator"], item, 0, {"mode": "pan_eu"})
+
+
+def test_market_listing_can_generate_without_keywords(db, setup, monkeypatch):
+    users, item, _ = setup
+    d = plan(db, setup)
+    settings = Settings(database_url="postgresql://unused/test", model_enabled=True)
+    monkeypatch.setattr("amazon_aigc.provider_config.runtime", lambda c, s, p: s)
+    request = JobRequest(kind="model", revision=d["document"]["revision"],
+                         payload={"provider": "deepseek", "task": "listing", "market_targets": ["DE", "FR"]})
+    with db.connection() as c:
+        result = enqueue(c, users["operator"], item, request, settings)
+        assert result["state"] == "waiting_sources"
+        job = c.execute("SELECT payload FROM jobs WHERE id=%s", (result["job_id"],)).fetchone()
+        assert job["payload"]["context"]["keywords"] == ""
+        c.execute("UPDATE jobs SET state='succeeded',finished_at=now() WHERE id=%s", (result["job_id"],))
 
 
 def test_batch_confirmation_atomic_idempotent_and_drafts_not_confirmation(db, setup):

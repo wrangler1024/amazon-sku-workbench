@@ -10,6 +10,7 @@ from psycopg.types.json import Jsonb
 from .capacity import claim, daily_usage
 from .collector import CollectionError, collect, validate_url
 from .domain import event, fail, get_doc, get_item, serial
+from .listing_keywords import REQUIRED as LISTING_KEYWORDS_REQUIRED, has_listing_keywords
 from .model_gateway import PROMPT_VERSION, GenerationError, generate
 from .source_pipeline import advance_models, attach_sources, collection_report, input_stamp, queue_source
 
@@ -55,6 +56,8 @@ def enqueue(c, user, item_id, request, settings):
             market_context = generation_context(c, item, doc, payload["market_targets"])
         if task != "facts" and not doc["facts_version"]:
             fail("请先确认产品事实")
+        if task == "listing" and item["editor_mode"] != "pan_eu" and not has_listing_keywords(doc["body"].get("keywords")):
+            fail(LISTING_KEYWORDS_REQUIRED, 422)
         existing = c.execute(
             "SELECT id,state FROM jobs WHERE work_item_id=%s AND kind='model' AND payload->>'task'=%s "
             "AND payload->>'provider'=%s AND payload->>'input_stamp'=%s AND coalesce(payload->>'collector','native')=%s "

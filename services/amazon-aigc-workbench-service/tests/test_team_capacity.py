@@ -171,6 +171,7 @@ def test_shared_daily_quota_is_atomic_across_providers(db, setup, monkeypatch):
     users, item, _ = setup
     user = users["operator"]
     prepare(db, user, item, "facts", FACTS)
+    prepare(db, user, item, "keywords", "drawer organizer", confirm=False)
     settings = Settings(
         database_url="postgresql://unused/test", model_enabled=True, model_daily_limit=100, model_total_daily_limit=2
     )
@@ -217,6 +218,7 @@ def test_unlimited_daily_calls_allow_both_providers_after_old_ceiling(db, setup,
     users, item, _ = setup
     user = users["operator"]
     prepare(db, user, item, "facts", FACTS)
+    prepare(db, user, item, "keywords", "drawer organizer", confirm=False)
     settings = Settings(
         database_url="postgresql://unused/test", model_enabled=True, model_daily_limit=0, model_total_daily_limit=0
     )

@@ -54,6 +54,8 @@ def flow(db, setup, monkeypatch, tmp_path):
             rev = detail(c, user, item)["document"]["revision"]
             return write_document(c, user, item, DocumentWrite(revision=rev, section=section, body=body))
 
+    save("keywords", "drawer organizer")
+
     def start(task="listing", extra=None):
         with db.connection() as c:
             rev = detail(c, user, item)["document"]["revision"]
@@ -84,6 +86,7 @@ def test_collection_precedes_model_and_success_is_in_prompt(db, flow):
     assert read(job["job_id"])["state"] == "succeeded"
     assert calls[0]["source_materials"][0]["description"] == "Actual supplier description"
     assert calls[0]["facts"]["included"] == "4个托盘"
+    assert calls[0]["keywords"] == "drawer organizer"
     assert "Material: PET" not in str(calls[0]["facts"])
     with db.connection() as c:
         assert (
@@ -130,6 +133,7 @@ def test_failure_pauses_then_manual_supplement_reaches_model(db, flow):
     assert calls[0]["source_materials"][1]["manual_text"] == rows[1]["manual_text"]
     assert calls[0]["source_materials"][1]["collection_state"] == "failed"
     assert calls[0]["facts"]["included"] == "4个托盘"
+    assert calls[0]["keywords"] == "drawer organizer"
 
 
 def test_confirmed_only_requires_explicit_resume(db, flow):
@@ -250,6 +254,7 @@ def test_optional_competitor_failure_does_not_block_confirmed_product(db, flow):
     assert material["collection_state"] == "failed" and "title" not in material
     assert material["reference_scope"] == "optional_expression_and_composition_reference"
     assert calls[0]["facts"]["included"] == "4个托盘"
+    assert calls[0]["keywords"] == "drawer organizer"
 
 
 def test_generation_without_optional_reference(db, flow):

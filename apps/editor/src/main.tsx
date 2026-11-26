@@ -24,6 +24,7 @@ import {copyReviewedListing,matchingListingReview} from './listingQuality';
 import {briefIssues,textIssues,combinedPolicy,copyReviewedBrief} from './briefPolicy';
 import {supplierRemoval,componentFromSource} from './factsHelpers';
 import {persistDraft} from './draftActions';
+import {hasListingKeywords, listingKeywordsRequired, listingKeywordsPurpose} from './listingKeywords';
 import SupplierPairing from './SupplierPairing';
 import VisionPanel from './VisionPanel';
 import CollectionPanel,{jobLabel,sourceLabel} from './CollectionPanel';
@@ -235,12 +236,25 @@ function App(){
  }
  function version(id:string){return data?.versions.find((v:any)=>v.id===id)}
  function packet(){const b=version(task?.brief_version)?.body||draft?.brief||{};return artworkPacket(data.item.name,b,data.document.body.sources||[],task?.legacy_takeover?data.legacy_brief||'':'',data.item)}
- async function generate(kind:string,marketTargets?:string[]){setJobRefreshError('');return act(async()=>{
-  const d=await persist();
-  if(!d.document.facts_version){setFactsOpen(true);setModal('');throw new Error('请核对并确认本品资料后，再生成文案或图需。草稿已保留。')}
-  const job=await api('/api/items/'+selected+'/jobs/create','POST',{kind:'model',revision:d.document.revision,payload:{task:kind,provider,...(marketTargets?{market_targets:marketTargets}:{})}});
-  setModal('job:'+job.job_id);return api('/api/items/'+selected);
- },'已提交：先采集来源资料，再生成候选，状态会自动刷新','正在保存草稿并提交生成…')}
+ function openListingKeywords(message=''){
+  setError(message);
+  setNotice('');
+  setModal('keywords');
+ }
+ async function generate(kind:string,marketTargets?:string[]){
+  setJobRefreshError('');
+  if(busy||!canEdit)return false;
+  if(kind==='listing'&&!multi&&!hasListingKeywords(draft.keywords)){
+   openListingKeywords(listingKeywordsRequired);
+   return false;
+  }
+  return act(async()=>{
+   const d=await persist();
+   if(!d.document.facts_version){setFactsOpen(true);setModal('');throw new Error('请核对并确认本品资料后，再生成文案或图需。草稿已保留。')}
+   const job=await api('/api/items/'+selected+'/jobs/create','POST',{kind:'model',revision:d.document.revision,payload:{task:kind,provider,...(marketTargets?{market_targets:marketTargets}:{})}});
+   setModal('job:'+job.job_id);return api('/api/items/'+selected);
+  },'已提交：先采集来源资料，再生成候选，状态会自动刷新','正在保存草稿并提交生成…');
+ }
  async function publishBrief(){if(multi){setModal('market:brief');return}return act(async()=>{
   const d=await persist('brief',true);
   return api('/api/items/'+selected+'/publish-brief','POST',{revision:d.document.revision,data:{urgent,due_date:due||null}});
@@ -261,12 +275,15 @@ function App(){
  const tabs=visibleNavigation(roles);
  useEffect(()=>{if(site&&!items.some(i=>i.site===site))setSite('')},[items,site]);
  useEffect(()=>{const nav=document.querySelector('.tabs');if(!nav)return;const observer=new ResizeObserver(()=>document.documentElement.style.setProperty('--workbench-nav-height',nav.getBoundingClientRect().height+'px'));observer.observe(nav);return()=>observer.disconnect()},[bootReady]);
- const modelBar=(kind:string)=><ModelBar provider={provider} setProvider={setProvider} providers={me.providers} generate={generate} kind={kind} disabled={busy||!canEdit||!data.document.facts_version||dirty.includes('facts')||(kind==='brief'&&locked)}/>;
+ const modelBar=(kind:string)=><>
+  <ModelBar provider={provider} setProvider={setProvider} providers={me.providers} generate={generate} kind={kind} disabled={busy||!canEdit||!data.document.facts_version||dirty.includes('facts')||(kind==='brief'&&locked)}/>
+  {kind==='listing'&&canEdit&&<p className="subtext">AI 生成前需填写关键词。{listingKeywordsPurpose} <Button kind="text" small disabled={busy} onClick={()=>openListingKeywords()}>{hasListingKeywords(draft.keywords)?'编辑关键词':'填写关键词'}</Button></p>}
+ </>;
  const lockBanner=locked?<div className="note-box live-lock"><div><strong>本批次资料已锁定 · {labels[task.state]}</strong><p>{['pool','waiting'].includes(task.state)?'任务尚未开工，可撤回图需后修改产品事实和图需。':'已开工的制作依据保持锁定，请完成当前批次后再修改。'}</p></div>{canEdit&&['pool','waiting'].includes(task.state)&&<Button kind="small" disabled={busy} onClick={()=>{if(confirm('撤回后任务将退出当前制图队列，修改完成需重新提交。是否撤回图需并编辑？'))artwork('withdraw')}}>撤回图需并编辑</Button>}</div>:null;
  const removingSource=modal.startsWith('remove-source:')?draft?.sources?.find((s:any)=>s.id===modal.slice(14)):null;
  const candidateJob=modal.startsWith('job:')?data?.jobs.find((j:any)=>j.id===modal.slice(4)):null;
 
- function factsPage(){return <FactsPage key={selected} data={data} parseSupplier={parseSupplier} draft={draft} part={part} update={update} locked={locked} busy={busy} canEdit={canEdit} confirmed={!!data.document.facts_version&&!dirty.includes('facts')} save={save} openSources={()=>setModal('sources')} openCompetitors={()=>setModal('competitors')} openPairing={openPairing} openKeywords={()=>setModal('keywords')} openReferences={()=>setModal('references')} onRemoveSupplier={(id:string)=>setModal('remove-source:'+id)}/>}
+ function factsPage(){return <FactsPage key={selected} data={data} parseSupplier={parseSupplier} draft={draft} part={part} update={update} locked={locked} busy={busy} canEdit={canEdit} confirmed={!!data.document.facts_version&&!dirty.includes('facts')} save={save} openSources={()=>setModal('sources')} openCompetitors={()=>setModal('competitors')} openPairing={openPairing} openKeywords={()=>openListingKeywords()} openReferences={()=>setModal('references')} onRemoveSupplier={(id:string)=>setModal('remove-source:'+id)}/>}
  function sourcesModal(){const competitor=modal==='competitors',kind=competitor?'competitor':'supplier';return <><div className="section-divider"><h3>{competitor?'竞品参考链接':'1688货源资料'}</h3><Button kind="small" disabled={busy||!canEdit} onClick={()=>update('sources',[...(draft.sources||[]),{id:crypto.randomUUID(),kind,url:''}])}>＋添加{competitor?'竞品':'货源'}链接</Button></div>{competitor&&<p className="note-box neutral">参考竞品的作图风格、排版，以及标题和五点的表达重点；涉及本品材质、规格、数量和功能，仍以已确认产品资料为准。</p>}
  {(draft.sources||[]).map((s:any,i:number)=>{if(s.kind!==kind)return null;const job=data.jobs.find((j:any)=>j.kind==='source'&&j.source_url===s.url);return <article className="collection-source" key={s.id}><div className="live-source-row"><strong className="source-kind-label">{competitor?'竞品链接':'1688货源'}</strong><input aria-label={'来源链接 '+(i+1)} disabled={!canEdit||busy||(s.kind==='supplier'&&(locked||(draft.facts?.components||[]).some((r:any)=>componentFromSource(r,s))))} placeholder="https://…" value={s.url} onChange={e=>update('sources',draft.sources.map((x:any,j:number)=>i===j?{...x,url:e.target.value}:x))}/><Button kind="small" disabled={busy||!canEdit||!s.url.trim()} onClick={()=>act(async()=>{const d=await persist();await api('/api/items/'+selected+'/jobs/create','POST',{kind:'source',revision:d.document.revision,payload:{...s,source_id:s.id}});return api('/api/items/'+selected)},'资料读取已提交','正在保存草稿并读取资料…')}>读取</Button><a href={/^https:\/\//.test(s.url)?s.url:undefined} target="_blank" rel="noreferrer">打开</a><Button kind="text small" aria-label={'删除来源链接 '+(i+1)} disabled={busy||!canEdit||(s.kind==='supplier'&&locked)} onClick={()=>s.kind==='supplier'?setModal('remove-source:'+s.id):update('sources',draft.sources.filter((_:any,j:number)=>i!==j))}>删除</Button></div>
  {job?<p className="subtext">{sourceLabel({...job,status:job.result?.status})} · {job.error||job.result?.title||'状态将自动更新'}</p>:<p className="subtext">尚未读取，生成文案或图需时会自动采集</p>}
@@ -309,7 +326,10 @@ function App(){
  {modal==='reopen'&&<><p>选择本次要修改的内容，商品将回到待编辑。已刊登文案和历史制作版本保留。</p><div className="reopen-options">{[['listing','修改文案','修改后重新确认文案，制图继续进行。'],['brief','修改图需',locked?'将撤回未开工任务，修改后重新提交制作。':'修改后重新确认图需并提交制作。'],['facts','修改产品资料',locked?'将撤回未开工任务；资料、文案与图需均需重新确认。':'资料、文案与图需均需重新确认。']].map(([section,label,hint])=><button key={section} type="button" disabled={busy||!canManage||(section!=='listing'&&locked&&!['pool','waiting'].includes(task.state))} onClick={()=>reopen(section)}><strong>{label}</strong><span>{section!=='listing'&&locked&&!['pool','waiting'].includes(task.state)?'当前批次已开工，请完成制作与验收后再修改。':hint}</span></button>)}</div></>}
  {modal==='pairing'&&<SupplierPairing data={data} initialSourceId={pairSource} busy={busy} disabled={!canEdit||locked} onRead={readSupplier} onSave={savePairing} onDirty={setPairDirty} onManual={()=>{if(!pairDirty||confirm('未保存的规格选择将放弃，继续吗？')){setModal('');if(tab!=='facts')setFactsOpen(true);setTimeout(()=>document.getElementById('sales-product-info')?.scrollIntoView({behavior:'smooth',block:'start'}),0)}}}/>}
  {['sources','competitors'].includes(modal)&&sourcesModal()}
- {modal==='keywords'&&<><p>粘贴关键词，每行一个词组；或导入 TXT、CSV、TSV 文件。</p><input type="file" accept=".txt,.csv,.tsv" aria-label="导入关键词文件" onChange={async e=>{const file=e.target.files?.[0];if(file){if(file.size>500000){setError('关键词文件请控制在500KB内');return}update('keywords',await file.text())}}}/><textarea aria-label="关键词表" rows={12} value={draft.keywords||''} onChange={e=>update('keywords',e.target.value)}/><div className="live-actions"><Button kind="primary" disabled={busy||!canEdit} onClick={async()=>{if(await save('keywords'))setModal('')}}>保存关键词</Button></div></>}
+ {modal==='keywords'&&<>{!multi&&<p id="listing-keywords-purpose"><strong>单站 AI 生成文案前必填。</strong> {listingKeywordsPurpose}</p>}<p>粘贴关键词，每行一个词组；或导入 TXT、CSV、TSV 文件。</p><input type="file" accept=".txt,.csv,.tsv" aria-label="导入关键词文件" onChange={async e=>{const file=e.target.files?.[0];if(file){if(file.size>500000){setError('关键词文件请控制在500KB内');return}update('keywords',await file.text())}}}/><textarea aria-label="关键词表" aria-describedby={multi?undefined:'listing-keywords-purpose'} autoFocus={!multi} rows={12} value={typeof draft.keywords==='string'?draft.keywords:''} onChange={e=>{
+  update('keywords',e.target.value);
+  if(error===listingKeywordsRequired&&hasListingKeywords(e.target.value))setError('');
+ }}/><div className="live-actions"><Button kind="primary" disabled={busy||!canEdit} onClick={async()=>{if(await save('keywords'))setModal('')}}>保存关键词</Button></div></>}
  {modal==='references'&&<><h3>已保存的人工补充资料</h3><p className="subtext">来自运营录入或历史资料带入，1688解析结果另存于各基础商品。</p><div className="candidate-block">{draft.facts?.source_text||'尚未补充使用说明；1688采集原文可在基础商品的属性与素材中查看'}</div><Button onClick={()=>setModal('sources')}>管理来源链接</Button></>}
  {modal.startsWith('market:')&&<MarketResults initialDue={due} initialUrgent={urgent} key={selected+modal} kind={modal.slice(7)} initial={draft.market} sites={draft.market.generation_targets?.[modal.slice(7)]||draft.market.targets} cache={resultCache(selected+modal+data.document.revision)} code={data.item.code} copy={modal.endsWith('brief')?copyBrief:copyListingText} busy={busy} canEdit={canEdit&&multi} manual error={error} onSave={(v:any,ss:string[],sc:any)=>marketResult(modal.slice(7),v,ss,sc)} onConfirm={(v:any,ss:string[],sc:any)=>marketResult(modal.slice(7),v,ss,sc,true)}/>}{modal==='history'&&<>{historyLoading&&<p>正在加载历史版本…</p>}{data.versions.map((v:any)=><details className="version-row" key={v.id}><summary>{({facts:'产品事实',listing:'Listing文案',brief:'制图需求'} as any)[v.kind]} · {dateText(v.created_at)}</summary>{v.kind==='listing'?<ListingView value={v.body} copy={copyListingText} policy={data.listing_policy} compact/>:<div className="candidate-block">{v.kind==='brief'?briefText(v.body):[v.body.sales_name,v.body.specification,v.body.quantity+' '+(v.body.unit||''),v.body.material,v.body.dimensions,v.body.included,v.body.uses].filter(Boolean).join('\n')}</div>}</details>)}{!data.versions.length&&<p>尚无已确认版本，确认后会自动保留版本记录。</p>}</>}
  {modal==='confirmed'&&<><BriefReview issues={textIssues(packet(),data.brief_policy)}/><div className="candidate-block">{packet()}</div><Button icon="copy" onClick={()=>copyBrief(packet())}>复制图需</Button></>}

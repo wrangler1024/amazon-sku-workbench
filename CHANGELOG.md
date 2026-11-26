@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.4 — 2026-11-26
+
+Editor 0.26.4 explains how target-market keywords guide AI Listing copy and opens the keyword editor when single-site generation is missing a keyword. API 0.29.3 validates the saved keywords before creating a single-site Listing job.
+
 ## 0.10.3 — 2026-11-24
 
 Editor 0.26.3 names the header action, dialogs and task history “美工离职交接”. API 0.29.2 uses the same name in its permission messages.
