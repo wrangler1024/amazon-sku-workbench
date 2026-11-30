@@ -79,6 +79,150 @@ function fillCompleteCaDraft(container: HTMLElement, productName: string, sku = 
   return image;
 }
 
+describe("异步提审完成后的表单切换", () => {
+  function dashboard(validation = "未提交", status: SiteReview["status"] = "草稿"): SiteDashboard {
+    return {
+      reviews: [{ id: "rec-draft", number: "SYNTHETIC", draft: {
+        ...newSiteDraft("CA"), productName: "合成产品", category: "家居",
+        sourceUrl: "https://example.com/synthetic", listedPrice: 25, purchaseCny: 2,
+        fbaFeeLocal: 4.55, lengthCm: 17.5, widthCm: 14, heightCm: .5, unitWeightG: 20,
+        trademarkRisk: "无风险", patentRisk: "无风险", copyrightRisk: "无风险", complianceNotes: "无",
+        selectionRationale: "选品依据：测试需求。\n销售策略：小批量测试。",
+      }, status, validation, submitterId: access.userId, submitterName: "测试运营",
+      group: "一部一组", submittedAt: 0, reviewCount: 0, managerComment: "",
+      hasImage: true, imageToken: "synthetic-image", calculation: null,
+      officialFbaFee: 0, officialFbaSource: "", officialFbaEvidence: "" }],
+      taxes: [{ site: "CA", currency: "CAD", priceIncludesTax: false, salesTaxRate: 0,
+        incomeTaxWithholdingRate: 0, feeTaxRate: 0, effectiveFrom: 0, effectiveUntil: null, version: "test" } as TaxProfile],
+      finances: [{ site: "CA", currency: "CAD", category: "通用", cnyPerCurrency: 5,
+        headhaulCnyPerKg: 45, volumeDivisorCm3PerKg: 5000, referralRate: .15,
+        referralBasis: "买家标价", referralFeeIncludesTax: false, adRate: .1,
+        returnLossRate: .03, storageLossRate: .015, promotionRate: .01, settlementLossRate: .005,
+        targetContributionRate: .25, approved: true, effectiveFrom: 0, effectiveUntil: null,
+        version: "test", source: "test" } as FinanceProfile],
+      rules: [], problems: [],
+    };
+  }
+  function capturePoll() {
+    let callback: (() => void) | null = null;
+    const original = window.setInterval.bind(window);
+    vi.spyOn(window, "setInterval").mockImplementation(((fn: () => void, delay: number, ...args: unknown[]) => {
+      if (delay === 3000) { callback = fn; return 98765; }
+      return original(fn, delay, ...args);
+    }) as typeof window.setInterval);
+    const clear = vi.spyOn(window, "clearInterval");
+    return { clear, run: async () => {
+      expect(callback).not.toBeNull();
+      await act(async () => { callback!(); });
+    } };
+  }
+  let current: SiteDashboard;
+  beforeEach(() => {
+    current = dashboard();
+    mockLoad.mockReset().mockImplementation(async () => current);
+    mockSave.mockReset().mockResolvedValue("rec-draft");
+    mockSubmit.mockReset();
+  });
+  async function submitPending(validation = "通过") {
+    const { SubmissionPendingError } = await import("./repository");
+    mockSubmit.mockImplementationOnce(async () => {
+      current = dashboard(validation);
+      throw new SubmissionPendingError("合成异步提审等待中");
+    });
+    const rendered = render(<MultiSitePanel access={access} />);
+    await screen.findByText("提审检查");
+    fillCompleteCaDraft(rendered.container, "合成产品");
+    fireEvent.click(screen.getByRole("button", { name: "提交审核" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "新建选品" })).toBeEnabled());
+    return rendered;
+  }
+
+  it("待完成分支已读到通过但仍草稿时继续等待，待审核后清空旧表单和记录ID", async () => {
+    const poll = capturePoll();
+    await submitPending();
+    expect(screen.getByLabelText("产品中文名称 *")).toHaveValue("合成产品");
+    expect(screen.getByRole("button", { name: "保存草稿" })).toBeDisabled();
+    current = dashboard("通过", "待审核");
+    await poll.run();
+    expect(screen.getByLabelText("产品中文名称 *")).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "新建选品" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("产品中文名称 *"), { target: { value: "下一产品" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
+    await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(2));
+    expect(mockSave.mock.calls[1][2]).toBeNull();
+  });
+  it("校验中变为通过且仍草稿时不中断轮询，随后待审核自动清空", async () => {
+    const poll = capturePoll();
+    await submitPending("校验中");
+    current = dashboard("通过");
+    await poll.run();
+    expect(poll.clear).not.toHaveBeenCalledWith(98765);
+    expect(screen.getByLabelText("产品中文名称 *")).toHaveValue("合成产品");
+    current = dashboard("通过", "待审核");
+    await poll.run();
+    expect(screen.getByLabelText("产品中文名称 *")).toHaveValue("");
+    expect(poll.clear).toHaveBeenCalledWith(98765);
+  });
+  it.each(["待审核", "审核通过"] as const)("待完成分支首次回读已经%s时立即清空", async status => {
+    const { SubmissionPendingError } = await import("./repository");
+    mockSubmit.mockImplementationOnce(async () => {
+      current = dashboard("通过", status);
+      throw new SubmissionPendingError("合成异步提审等待中");
+    });
+    const { container } = render(<MultiSitePanel access={access} />);
+    await screen.findByText("提审检查"); fillCompleteCaDraft(container, "合成产品");
+    fireEvent.click(screen.getByRole("button", { name: "提交审核" }));
+    await waitFor(() => expect(screen.getByLabelText("产品中文名称 *")).toHaveValue(""));
+    expect(screen.queryByRole("button", { name: "新建选品" })).not.toBeInTheDocument();
+    expect(mockSubmit).toHaveBeenCalledOnce();
+  });
+  it("切换新产品后，旧回读不会清空新输入和图片，也不发起重叠轮询", async () => {
+    const poll = capturePoll();
+    const { container } = await submitPending();
+    let resolve!: (data: SiteDashboard) => void;
+    mockLoad.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    await poll.run();
+    const calls = mockLoad.mock.calls.length;
+    await poll.run();
+    expect(mockLoad).toHaveBeenCalledTimes(calls);
+    fireEvent.click(screen.getByRole("button", { name: "新建选品" }));
+    const image = fillCompleteCaDraft(container, "新产品");
+    await act(async () => resolve(dashboard("通过", "待审核")));
+    expect(screen.getByLabelText("产品中文名称 *")).toHaveValue("新产品");
+    fireEvent.click(screen.getByRole("button", { name: "保存草稿" }));
+    await waitFor(() => expect(mockSave).toHaveBeenCalledTimes(2));
+    expect(mockSave.mock.calls[1][2]).toBeNull();
+    expect(mockSave.mock.calls[1][3]).toBe(image);
+  });
+  it("等待期间修改的成本和新图片在完成后保留，禁止再写已提交的旧记录", async () => {
+    const poll = capturePoll();
+    const { container } = await submitPending();
+    fireEvent.change(screen.getByLabelText("采购单价（¥） *"), { target: { value: "7" } });
+    const image = new File(["new image"], "new-image.png", { type: "image/png" });
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [image] } });
+    current = dashboard("通过", "待审核");
+    await poll.run();
+    expect(screen.getByLabelText("采购单价（¥） *")).toHaveValue(7);
+    expect(screen.getByText("new-image.png")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "保存草稿" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "提交审核" })).toBeDisabled();
+    expect(screen.getByText(/等待期间修改的内容和图片尚未保存/)).toBeInTheDocument();
+  });
+  it("回读失败后继续核对；明确校验异常时保留草稿并允许重试", async () => {
+    const poll = capturePoll();
+    await submitPending("校验中");
+    mockLoad.mockRejectedValueOnce(new Error("合成网络中断"));
+    await poll.run();
+    expect(screen.getByLabelText("产品中文名称 *")).toHaveValue("合成产品");
+    expect(poll.clear).not.toHaveBeenCalledWith(98765);
+    current = dashboard("异常");
+    await poll.run();
+    expect(screen.getByLabelText("产品中文名称 *")).toHaveValue("合成产品");
+    expect(screen.getByRole("button", { name: "保存草稿" })).toBeEnabled();
+    expect(poll.clear).toHaveBeenCalledWith(98765);
+  });
+});
+
 describe("多站点草稿入口", () => {
   it.each([
     ["CA", "CAD", 4.90, "envelope"], ["MX", "MXN", 27, "envelope"],

@@ -28,6 +28,12 @@ interface DraftIdentityPrompt {
   originalName: string;
   currentName: string;
 }
+interface PendingSubmission {
+  recordId: string;
+  startedAt: number;
+  draft: SiteDraft;
+  image: File | null;
+}
 export interface QueueEntry { id: string; search: string; node: ReactNode;
   submitterId?: string; submitterName?: string; site?: Marketplace;
   listedPrice?: number; purchaseCny?: number; contributionRate?: number | null }
@@ -61,6 +67,7 @@ function SitePanel({ demo = false, access, view = "multisite", hiddenEntry = fal
   const siteTouched = useRef(false);
   const [quickPurchaseCny, setQuickPurchaseCny] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [pendingSubmission, setPendingSubmission] = useState<PendingSubmission | null>(null);
   const editingIdentity = useRef<DraftProductIdentity | null>(null);
   const [draftIdentityPrompt, setDraftIdentityPrompt] = useState<DraftIdentityPrompt | null>(null);
   const [image, setImage] = useState<File | null>(null);
@@ -109,14 +116,15 @@ function SitePanel({ demo = false, access, view = "multisite", hiddenEntry = fal
       ? "站点已在当前设备记住，跨设备同步暂不可用。"
       : "选品已保存；站点记忆暂不可用，下次新建时请重新选择站点。");
   };
-  const startNew = () => {
+  const startNew = useCallback(() => {
     siteTouched.current = true;
+    setPendingSubmission(null);
     setEditingId(null); setDraft(newSiteDraft(preferredSite.current ?? "CA"));
     editingIdentity.current = null; setDraftIdentityPrompt(null);
     setSiteSelected(Boolean(preferredSite.current)); setImage(null); setExistingImageUrl("");
     setQuickPurchaseCny(null); setSubmitAttempted(false); setValidationOpen(false);
     setMessage(""); setActionError("");
-  };
+  }, []);
 
   const reload = useCallback(async () => {
     if (demo) {
@@ -148,23 +156,41 @@ function SitePanel({ demo = false, access, view = "multisite", hiddenEntry = fal
   }, [data, editingId, access.userId]);
 
   const ownDrafts = data?.reviews.filter((item) => item.submitterId === access.userId && item.status === "草稿") ?? [];
-  const pendingRecord = editingId ? data?.reviews.find((item) =>
-    item.id === editingId && item.validation === "校验中") : undefined;
-  const pendingEditing = Boolean(pendingRecord);
-  const freshPending = pendingEditing && Date.now() - (pendingRecord?.submittedAt ?? 0) < 120_000;
+  const editingRecord = data?.reviews.find((item) => item.id === editingId);
+  const pendingEditing = Boolean(pendingSubmission && pendingSubmission.recordId === editingId);
+  const freshPending = pendingEditing && Date.now() - pendingSubmission!.startedAt < 120_000;
+  const submittedEditing = Boolean(editingRecord &&
+    ["待审核", "审核通过", "拒绝"].includes(editingRecord.status));
+  useEffect(() => {
+    if (!pendingSubmission || pendingSubmission.recordId !== editingId || !editingRecord) return;
+    if (editingRecord.validation === "异常") {
+      setPendingSubmission(null);
+      setMessage("提审校验异常，已保留填写内容和图片，请核对后重试。");
+      return;
+    }
+    if (editingRecord.validation !== "通过" ||
+        !["待审核", "审核通过"].includes(editingRecord.status)) return;
+    // A refresh may finish a submission after the operator has edited the form.
+    // Preserve those unsaved values instead of clearing them with the old attempt.
+    if (draft !== pendingSubmission.draft || image !== pendingSubmission.image) {
+      setPendingSubmission(null);
+      setMessage("原选品已完成提审；等待期间修改的内容和图片尚未保存，已保留在页面。录入另一产品请点击「新建选品」。");
+      return;
+    }
+    const status = editingRecord.status;
+    startNew();
+    setMessage(status === "审核通过" ? "选品已审核通过"
+      : "已提交审核，可在「我的提交」查看待审批记录");
+  }, [editingRecord, editingId, pendingSubmission, draft, image, startNew]);
   useEffect(() => {
     if (!pendingEditing || !editingId) return;
     let active = true;
+    let loading = false;
     const interval = window.setInterval(() => {
-      void reload().then((loaded) => {
-        if (!active) return;
-        const record = loaded.reviews.find((item) => item.id === editingId);
-        if (record && ["待审核", "审核通过"].includes(record.status)) {
-          startNew();
-          setMessage(record.status === "审核通过"
-            ? "选品已审核通过" : "已提交审核，可在「我的提交」查看待审批记录");
-        }
-      }).catch((error) => { if (active) setMessage(String(error)); });
+      if (!active || loading) return;
+      loading = true;
+      void reload().catch((error) => { if (active) setMessage(String(error)); })
+        .finally(() => { loading = false; });
     }, 3000);
     return () => { active = false; window.clearInterval(interval); };
   }, [pendingEditing, editingId, reload]);
@@ -358,6 +384,7 @@ function SitePanel({ demo = false, access, view = "multisite", hiddenEntry = fal
           return;
         }
         if (error instanceof SubmissionPendingError) {
+          if (savedId) setPendingSubmission({ recordId: savedId, startedAt: Date.now(), draft, image });
           setMessage(error.message); setActionError(""); setValidationOpen(false);
           try { await reload(); } catch { /* The Base workflow continues independently. */ }
           return;
@@ -397,6 +424,9 @@ function SitePanel({ demo = false, access, view = "multisite", hiddenEntry = fal
   const open = (record: SiteReview) => {
     siteTouched.current = true; setSiteSelected(true);
     setDraft(record.draft); setEditingId(record.id); setImage(null);
+    setPendingSubmission(record.validation === "校验中" ? {
+      recordId: record.id, startedAt: record.submittedAt || Date.now(), draft: record.draft, image: null,
+    } : null);
     editingIdentity.current = draftProductIdentity(record.draft);
     setDraftIdentityPrompt(null);
     setSubmitAttempted(false); setValidationOpen(false);
@@ -638,7 +668,7 @@ function SitePanel({ demo = false, access, view = "multisite", hiddenEntry = fal
               <label>商品税类<select value={draft.taxClass} aria-invalid={fieldInvalid("taxClass")}
                 onChange={(event) => update("taxClass", event.target.value as TaxClass)}>
                 {["标准", "低税率", "零税率", "免税"].map((item) => <option key={item}>{item}</option>)}
-              </select></label></div><p className="hint">特殊税类需人工核对。</p>
+              </select></label></div><p className="hint site-form-note">特殊税类需人工核对。</p>
           </details>
           <SelectionRationaleInput value={draft.selectionRationale} invalid={fieldInvalid("selectionRationale")} onChange={value => update("selectionRationale", value)} />
           <fieldset><legend>本币售价、成本与包装 <small className="tax-rate-hint"
@@ -735,11 +765,11 @@ function SitePanel({ demo = false, access, view = "multisite", hiddenEntry = fal
           <h3>提审检查</h3>
           <p className="site-gate-list">点击「{selfExempt ? "提交选品" : "提交审核"}」时检查必填项与测算条件。</p>
           {pendingEditing && <p role="status" className="site-gate-list">{freshPending
-            ? "Base 公式回算中，结果就绪后自动完成提审。"
-            : "公式回算等待超时，可检查数据后再次提交；已填写内容仍保留。"}</p>}
+            ? "正在确认提审结果，完成后自动清空表单。"
+            : "提审仍在处理中，系统会继续核对；也可点击「新建选品」录入下一产品。"}</p>}
           {entryFeedback}
-          <div className="site-submit-actions"><button className="secondary-button" disabled={busy || !preferenceLoaded || freshPending || !access.canSubmit || Boolean(data?.problems.length)} onClick={() => save()}>保存草稿</button>
-            <button className="primary-button" disabled={busy || !preferenceLoaded || freshPending || !access.canSubmit || Boolean(data?.problems.length)} onClick={requestSubmit}>{selfExempt ? "提交选品（免审核）" : "提交审核"}</button></div>
+          <div className="site-submit-actions"><button className="secondary-button" disabled={busy || !preferenceLoaded || pendingEditing || submittedEditing || !access.canSubmit || Boolean(data?.problems.length)} onClick={() => save()}>保存草稿</button>
+            <button className="primary-button" disabled={busy || !preferenceLoaded || pendingEditing || submittedEditing || !access.canSubmit || Boolean(data?.problems.length)} onClick={requestSubmit}>{selfExempt ? "提交选品（免审核）" : "提交审核"}</button></div>
           {editingId && <button className="text-button" disabled={busy} onClick={startNew}>新建选品</button>}
           <p className="hint">草稿从「我的草稿」继续编辑；录入另一产品请先点「新建选品」。小件尺寸仅供优选参考，不是提审门槛。</p>
         </aside>

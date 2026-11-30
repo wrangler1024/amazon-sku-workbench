@@ -547,7 +547,6 @@ export async function saveSiteDraft(
   } else {
     const submitterName = (await loadMemberNames()).get(access.userId);
     if (!submitterName) throw new Error("未读取到当前运营姓名，请刷新后重试或联系管理员检查人员配置");
-    values[required(f, "审核状态")] = await selectCell(target, f, "审核状态", "草稿");
     values[required(f, "提交校验状态")] = await selectCell(target, f, "提交校验状态", "未提交");
     values[required(f, "提交运营ID")] = textCell(access.userId);
     values[required(f, "提交运营")] = [{ id: access.userId, name: submitterName }];

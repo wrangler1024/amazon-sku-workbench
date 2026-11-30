@@ -121,6 +121,16 @@ describe("单表选品评审", () => {
     expect(dashboard.reviews.find((review) => review.id === id)?.draft.productName)
       .toBe("同码新机会");
   });
+  it("新建草稿不写普通运营只读的审核状态，交给系统初始化", async () => {
+    const draft = newSiteDraft("CA");
+    draft.productName = "系统初始化草稿";
+    const id = await saveSiteDraft(draft, access, null);
+    const fields = store.rows.find((row) => row.recordId === id)?.fields;
+    expect(fields).not.toHaveProperty("审核状态");
+    expect(fields?.["提交校验状态"]).toEqual(selected("未提交"));
+    expect((await loadSiteDashboard()).reviews.find((review) => review.id === id)?.status)
+      .toBe("草稿");
+  });
   it("选品SKU留空的草稿仍按记录ID保存和回读", async () => {
     const draft = newSiteDraft("CA");
     draft.productName = "未编码的选品";
