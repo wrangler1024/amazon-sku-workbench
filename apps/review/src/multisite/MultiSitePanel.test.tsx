@@ -415,6 +415,63 @@ describe("多站点草稿入口", () => {
     fireEvent.click(screen.getByRole("button", { name: "带入完整表单" }));
     expect(screen.getByLabelText("FBA 费用（CAD） *")).toHaveValue(4.5);
   });
+  it("粗算用当前包装的 FBA 预估，手填优先且仅手填金额可带入", async () => {
+    const tax = { site: "CA", currency: "CAD", region: "全站", taxClass: "标准",
+      roughConfigured: true, priceIncludesTax: false, salesTaxRate: 0,
+      incomeTaxWithholdingRate: 0, effectiveFrom: 0, effectiveUntil: null } as TaxProfile;
+    const finance = { site: "CA", currency: "CAD", category: "通用", roughConfigured: true,
+      cnyPerCurrency: 5, headhaulCnyPerKg: 45, volumeDivisorCm3PerKg: 5000,
+      referralRate: .15, referralBasis: "买家标价", adRate: .1, returnLossRate: .03,
+      approved: true, effectiveFrom: 0, effectiveUntil: null } as FinanceProfile;
+    mockLoad.mockResolvedValueOnce({ reviews: [], taxes: [tax], finances: [finance], rules: [], problems: [] });
+    let quoteRequired = false;
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, options: RequestInit) => {
+      const { saleDate } = JSON.parse(options.body as string).items[0];
+      const result = quoteRequired
+        ? { status: "quote_required", reason: { code: "NO_MATCHING_TIER" } }
+        : { status: "estimated", rateVersion: "test", fee: { total: 5.40, totalMinorUnits: 540, includesTax: false },
+          classification: { tier: "parcel", plan: "regular", shippingWeight: .4, weightUnit: "kg" } };
+      return { ok: true, json: async () => ({ results: [{ ok: true,
+        result: { ...result, marketplace: "CA", currency: "CAD", saleDate } }] }) };
+    }));
+    render(<MultiSitePanel access={access} />);
+    const manual = await screen.findByLabelText("FBA 费用（CAD）");
+    const formal = screen.getByLabelText("FBA 费用（CAD） *");
+    const fill = (label: string, value: string) =>
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    for (const [label, value] of [
+      ["售价（CAD）", "25.12"], ["采购成本（¥）", "10"], ["包装长（cm）", "20"],
+      ["包装宽（cm）", "10"], ["包装高（cm）", "5"], ["包装重量（g）", "400"],
+    ]) fill(label, value);
+
+    expect(screen.queryByText("粗算利润/件")).not.toBeInTheDocument();
+    expect(await screen.findByText("FBA（自动预估）")).toHaveTextContent("CAD 5.4");
+    expect(manual).toHaveAttribute("placeholder", "5.4");
+    expect(screen.getByText("粗算利润/件")).toHaveTextContent("CAD 7.09");
+    fireEvent.click(screen.getByRole("button", { name: "带入完整表单" }));
+    expect(formal).toHaveValue(null);
+
+    fill("FBA 费用（CAD）", "7.40");
+    expect(screen.getByText("FBA（手填）")).toHaveTextContent("CAD 7.4");
+    expect(screen.getByText("粗算利润/件")).toHaveTextContent("CAD 5.09");
+    fireEvent.click(screen.getByRole("button", { name: "带入完整表单" }));
+    expect(formal).toHaveValue(7.4);
+    fill("FBA 费用（CAD）", "");
+    expect(screen.getByText("FBA（自动预估）")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "带入完整表单" }));
+    expect(formal).toHaveValue(7.4);
+
+    quoteRequired = true;
+    fill("包装重量（g）", "410");
+    expect(screen.queryByText("粗算利润/件")).not.toBeInTheDocument();
+    expect(manual).not.toHaveAttribute("placeholder");
+    const size = screen.getByRole("status", { name: "包装与配送尺寸参考" });
+    await waitFor(() => expect(size).toHaveTextContent("需逐 SKU 核对"));
+    expect(screen.queryByText("粗算利润/件")).not.toBeInTheDocument();
+    fill("FBA 费用（CAD）", "7.40");
+    expect(screen.getByText("FBA（手填）")).toBeInTheDocument();
+    expect(mockSave).not.toHaveBeenCalled();
+  });
   it("重开本人草稿修改 SKU 后，需确认才覆盖原记录", async () => {
     vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     const review: SiteReview = {

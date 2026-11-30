@@ -58,14 +58,16 @@ export default function QuickOpportunity({ site, onCarry, tax, finance,
     dimensionsCm: [lengthCm ?? 0, widthCm ?? 0, heightCm ?? 0], unitWeightG: weightG ?? 0,
     saleDate: Date.now() }, currentShanghaiDate());
   const sizeEstimate = sizeReference.estimate;
+  const estimatedFba = sizeEstimate.status === "matched" ? sizeEstimate.fee ?? null : null;
+  const fbaFeeLocal = manualFba ?? estimatedFba;
   const ready = price !== null && price > 0 && purchaseCny !== null && purchaseCny >= 0 &&
-    headhaul !== null && manualFba !== null && manualFba > 0 &&
+    headhaul !== null && fbaFeeLocal !== null && fbaFeeLocal > 0 &&
     marketingPercent !== null && marketingPercent >= 0 && returnsPercent !== null && returnsPercent >= 0 &&
     marketingPercent + returnsPercent <= 100;
   const input: RoughInput | null = taxReady && financeReady && ready ? {
     listedPrice: price, priceIncludesSalesTax: tax.priceIncludesTax,
     salesTaxRate: tax.salesTaxRate, cnyPerLocal: finance.cnyPerCurrency,
-    purchaseCny, headhaulCny: headhaul!.headhaulCny, fbaFeeLocal: manualFba,
+    purchaseCny, headhaulCny: headhaul!.headhaulCny, fbaFeeLocal,
     fbaFeeIncludesTax: false, referralRate: finance.referralRate,
     referralBasis: finance.referralBasis,
     marketingLossRate: (marketingPercent + returnsPercent) / 100,
@@ -74,8 +76,9 @@ export default function QuickOpportunity({ site, onCarry, tax, finance,
     importChargesIncludedInHeadhaul: true,
   } : null;
   const result = input ? calculateRoughOpportunity(input) : null;
-  const field = (label: string, value: NumberValue, change: (value: NumberValue) => void) =>
+  const field = (label: string, value: NumberValue, change: (value: NumberValue) => void, placeholder?: string) =>
     <label>{label}<input type="number" min="0" step="any" value={value ?? ""}
+      placeholder={placeholder}
       onChange={(event) => change(event.target.value === "" ? null : Number(event.target.value))} /></label>;
 
   return <section className={`quick-card multisite-quick ${expanded ? "" : "collapsed"}`} aria-label="快速机会粗算">
@@ -96,7 +99,8 @@ export default function QuickOpportunity({ site, onCarry, tax, finance,
         {field("包装宽（cm）", widthCm, setWidthCm)}
         {field("包装高（cm）", heightCm, setHeightCm)}
         {field("包装重量（g）", weightG, setWeightG)}
-        {field(`FBA 费用（${currency}）`, manualFba, setManualFba)}
+        {field(`FBA 费用（${currency}）`, manualFba, setManualFba,
+          estimatedFba === null ? undefined : String(estimatedFba))}
         {field("广告营销占比（%）", marketingPercent, setMarketingOverride)}
         {field("售后退货占比（%）", returnsPercent, setReturnsOverride)}
         <div className="quick-dimension-card" role="status" aria-label="包装与配送尺寸参考"
@@ -112,15 +116,19 @@ export default function QuickOpportunity({ site, onCarry, tax, finance,
         ? <p role="status" className="alert warning">站点财务参数未启用或未配齐；暂不计算利润，仍可带入已填信息保存草稿。</p>
         : <div className="quick-strip" aria-live="polite">
           {result ? <>
+            <span>FBA（{manualFba === null ? "自动预估" : "手填"}） <b>{currency} {fbaFeeLocal}</b></span>
             <span>广告营销 <b>{currency} {format(result.revenue * marketingPercent! / 100)}</b></span>
             <span>售后退货 <b>{currency} {format(result.revenue * returnsPercent! / 100)}</b></span>
             <span>粗算利润/件 <b>{currency} {format(result.contribution)}</b></span>
             <span>粗算利润率 <b>{format(result.contributionRate * 100)}%</b></span>
             <span>前置资金 ROI <b>{result.upfrontRoi === null ? "—" : `${format(result.upfrontRoi * 100)}%`}</b></span>
-          </> : <span>填写售价、成本、包装、FBA 与损耗后显示粗算结果</span>}
+          </> : <span>{sizeReference.loading && manualFba === null ? "正在预估 FBA，可手填费用"
+            : "填写售价、成本、包装与损耗，FBA 自动预估或手填后显示粗算结果"}</span>}
           <span className="quick-verdict">仅供初选 · 不可提审</span>
         </div>}
-      <div className="quick-footer"><p>头程、税率、汇率和佣金按站点配置；广告和退货占比默认读取配置，可临时调整。FBA 手填，粗算不保存；正式提审仍用站点配置。</p>
+      <div className="quick-footer"><p>FBA 按当日普通商品费率预估，可手填覆盖，清空恢复预估。带入完整表单时，仅带入手填的 FBA 费用。</p>
+        {sizeReference.unavailable && <button type="button" className="text-button"
+          onClick={sizeReference.retry}>重试预估</button>}
         <button className="secondary-button" disabled={disabled || price === null || price <= 0 ||
           purchaseCny === null || purchaseCny < 0}
           onClick={() => onCarry({ listedPrice: price!, purchaseCny: purchaseCny!,

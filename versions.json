@@ -1,10 +1,10 @@
 {
-  "bundle": "0.10.4",
+  "bundle": "0.10.5",
   "components": {
     "review": {
-      "version": "0.74.0",
+      "version": "0.74.4",
       "path": "apps/review",
-      "tag": "review/v0.74.0"
+      "tag": "review/v0.74.4"
     },
     "editor": {
       "version": "0.26.4",

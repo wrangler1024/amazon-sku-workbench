@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.5 — 2026-11-30
+
+Review 0.74.4 uses the current FBA estimate in quick profit calculations when the manual cost is blank. Operators can override the estimate, and only manually entered FBA costs carry into the formal review form.
+
 ## 0.10.4 — 2026-11-26
 
 Editor 0.26.4 explains how target-market keywords guide AI Listing copy and opens the keyword editor when single-site generation is missing a keyword. API 0.29.3 validates the saved keywords before creating a single-site Listing job.
