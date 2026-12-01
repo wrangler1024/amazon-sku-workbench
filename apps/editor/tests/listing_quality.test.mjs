@@ -49,3 +49,19 @@ test('fact review survives database property ordering but rejects changed facts'
  assert(listingIssues(listing,policy,review).includes(note));
  assert(!listingIssues(listing,{...policy,facts:policy.facts.map(f=>({...f,text:'new confirmed size'}))},review).includes(note));
 });
+
+test('internal review reports original field and range and never reaches the clipboard',async()=>{
+ const rule={code:'internal_review',pattern:'\\b(?:pending\\s+(?:sample\\s+)?confirmation|TBC)\\b',message:'处理待核话术'};
+ const checked={...policy,checks:[...policy.checks,rule]};
+ const fields=[['title','Check the fit before purchase'],['bullets.1','Length: ＴＢＣ'],['description','Pack count pending sample confirmation']];
+ const writes=[];
+ await assert.rejects(copyReviewedListing('full text',checked,async text=>writes.push(text),fields), error=>{
+  assert.deepEqual(error.hits.map(hit=>[hit.field,hit.text,hit.start]),[
+   ['bullets.1','ＴＢＣ',8],['description','pending sample confirmation',11]
+  ]);
+  return true;
+ });
+ assert.deepEqual(writes,[]);
+ await copyReviewedListing(fields[0][1],checked,async text=>writes.push(text),[fields[0]]);
+ assert.deepEqual(writes,[fields[0][1]]);
+});

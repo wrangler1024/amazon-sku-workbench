@@ -1,3 +1,4 @@
+import {internalReviewHits,InternalReviewCopyError} from './listingInternalReview.ts';
 import {textIssues,type BriefIssue,type BriefPolicy} from './briefPolicy.ts';
 type Measurement={family:string;value:number;text:string;scale:number;resolution:number;fact?:string};
 export type ListingPolicy=BriefPolicy&{confirmed:boolean;facts:{id:string;label:string;text:string;uncertain?:boolean;confirmed_text?:string;unconfirmed_text?:string}[];measurements:Measurement[];unconfirmed_measurements?:Measurement[]};
@@ -25,9 +26,11 @@ export function listingIssues(value:any,policy?:ListingPolicy,modelReview?:any):
  return [...new Map(issues.map(i=>[i.field+':'+i.code+':'+i.message,i])).values()];
 }
 export function matchingListingReview(value:any,jobs:any[]=[]){const key=JSON.stringify(listingFields(value));return jobs.find(j=>j.task==='listing'&&j.result?.candidate&&JSON.stringify(listingFields(j.result.candidate))===key)?.result?.listing_review}
-export async function copyReviewedListing(text:string,policy:BriefPolicy|undefined,write:(text:string)=>Promise<unknown>){
+export async function copyReviewedListing(text:string,policy:BriefPolicy|undefined,write:(text:string)=>Promise<unknown>,fields?:[string,string][]){
  if(!policy)throw new Error('文案检查信息尚未就绪，请刷新后再复制');
  const visible=text.replace(/<[^>]*>/gu,' ').replace(/&nbsp;|&#160;|&#xa0;/giu,' ');
+ const hits=(fields??[['description',visible]]).flatMap(([field,value])=>internalReviewHits(value,policy,field));
+ if(hits.length)throw new InternalReviewCopyError(hits);
  const issues=listingIssues({description:visible},policy as ListingPolicy).filter(i=>['source_identifier','internal_review','unconfirmed_measurement'].includes(i.code));
  if(issues.length)throw new Error('文案含来源型号、货号、内部核对说明或待确认数值，请在编辑稿中处理后再复制：'+issues.slice(0,3).map(i=>i.message).join('；'));
  return write(text);

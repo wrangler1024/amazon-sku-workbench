@@ -140,3 +140,20 @@
 .brief-review > p { margin: 6px 0; line-height: 1.6; }
 .brief-review > ul { margin: 8px 0 0; padding-left: 1.4em; }
 .brief-review li { line-height: 1.6; overflow-wrap: anywhere; }
+
+/* Keep the original textarea as the only editable and selectable text layer. */
+.listing-marked-field{position:relative;min-width:0}
+.listing-marked-field textarea{display:block;width:100%}
+.listing-marked-field.has-review-matches textarea{position:relative;background:transparent;scrollbar-gutter:stable}
+.listing-marked-mirror{position:absolute;inset:0;box-sizing:border-box;border:0;border-radius:inherit;color:transparent;pointer-events:none;user-select:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;font:inherit}
+.listing-marked-mirror mark{color:transparent;background:#fbe1a7;border-radius:2px}
+[data-listing-readonly] mark,.copy-review-hits mark{color:inherit;background:#fbe1a7;border-radius:3px}
+.listing-copy-review-dialog{width:min(680px,calc(100vw - 28px))}
+.listing-copy-review-dialog .modal-body p{margin:9px 0;line-height:1.65}
+.copy-review-icon{margin-right:.55em;color:#996014}
+.copy-review-hits{display:grid;gap:6px;max-height:28vh;overflow:auto;margin:0 0 16px;padding:0;list-style:none}
+.copy-review-hits li{display:flex;align-items:baseline;gap:12px;padding:9px 12px;border:1px solid var(--line);border-radius:8px;overflow-wrap:anywhere}
+.copy-review-hits mark{white-space:pre-wrap;padding:1px 3px}
+.copy-review-hits input[type=radio]{width:14px;height:14px;flex:0 0 auto;margin:0;padding:0;accent-color:var(--green)}
+.copy-review-hits strong{white-space:nowrap;flex:0 0 auto}
+.listing-copy-review-dialog .modal-body{font-size:14px}

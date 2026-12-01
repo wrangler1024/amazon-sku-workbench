@@ -49,6 +49,8 @@ def candidate():
         "Supplied dimensions: 18 x 6 x 2 cm. Confirm whether these refer to the product or packaging and which sides they measure.",
         "Dimensions: Not specified",
         "Compatibility is to be confirmed",
+        "Quantity: 4 sheets. Total dot count pending sample confirmation",
+        "Cable length awaiting supplier verification",
         "Medidas pendientes de confirmación",
         "Dimensiones por confirmar",
         "产品尺寸待核实，请运营确认",
@@ -148,7 +150,7 @@ import assert from 'node:assert/strict';
 const {copyReviewedListing}=await import(process.argv[1]);
 const [known,unknown]=JSON.parse(process.argv[2]), writes=[];
 for (const text of ['Compatible models require confirmation.', '<p>Requires <b>confirmation</b></p>']) {
- await assert.rejects(copyReviewedListing(text,known,async s=>writes.push(s)),/内部核对/);
+ await assert.rejects(copyReviewedListing(text,known,async s=>writes.push(s)),error=>error.hits?.[0].field==='description');
 }
 await assert.rejects(copyReviewedListing('Dimensions: 180 x 60 x 20 mm',unknown,async s=>writes.push(s)),/待确认数值/);
 await copyReviewedListing('Dimensions: 180 x 60 x 20 mm',known,async s=>writes.push(s));

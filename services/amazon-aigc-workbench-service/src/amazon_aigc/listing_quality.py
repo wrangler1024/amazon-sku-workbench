@@ -6,7 +6,7 @@ import re
 
 from .brief_policy import normalized, review_fields
 
-VERSION = "listing-quality-2"
+VERSION = "listing-quality-3"
 FACT_LABELS = {
     "sales_name": "产品名称",
     "quantity": "销售数量",
@@ -57,7 +57,7 @@ SOLD_SEPARATELY = r"\b(?:sold|purchased|available)\s+separately\b|\bse\s+vende(?
 # as "check your device before purchase" and confirmed compatibility limits.
 INTERNAL_REVIEW = (
     r"\b(?:requires?|needs?|awaits?)\s+(?:(?:further|manual|operator)\s+)?(?:confirmation|verification|clarification)\b|"
-    r"\b(?:pending|awaiting)\s+(?:confirmation|verification|clarification)\b|"
+    r"\b(?:pending|awaiting)\s+(?:(?:sample|supplier|manufacturer|manual|operator)\s+)?(?:confirmation|verification|clarification)\b|"
     r"\b(?:to\s+be|not(?:\s+yet)?)\s+(?:confirmed|verified|determined)\b|\b(?:unconfirmed|unverified|TBD|TBC)\b|"
     r"\b(?:confirm|verify|clarify)\s+(?:whether|which)\s+(?:these|they|the\s+(?:supplied|provided|listed)\s+(?:dimensions|measurements))\b[^.;!?\n]{0,100}\b(?:refer|product|packag(?:e|ing)|measure)\b|"
     r"\b(?:confirm|verify|clarify)\s+(?:with\s+(?:the\s+)?(?:supplier|manufacturer)|(?:the\s+)?(?:actual|product|packaging)\s+(?:dimensions|measurements|size))\b|"

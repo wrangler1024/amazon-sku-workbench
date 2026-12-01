@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.6 — 2026-12-01
+
+Editor 0.26.5 highlights internal review phrases and shows the affected fields when a copy is blocked. API 0.29.4 recognises explicit sample and supplier confirmation phrases.
+
 ## 0.10.5 — 2026-11-30
 
 Review 0.74.4 uses the current FBA estimate in quick profit calculations when the manual cost is blank. Operators can override the estimate, and only manually entered FBA costs carry into the formal review form.
