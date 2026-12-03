@@ -359,9 +359,10 @@ class FeishuGateway:
             params={"user_id_type": "union_id"},
         )
 
-    def record(self, record_id):
+    def record(self, record_id, *, timeout=45):
         if self.s.feishu_mode == "openapi":
-            data = self.request("GET", f"/bitable/v1/apps/{self.s.base_id}/tables/{self.s.sku_table_id}/records/{record_id}", params={"user_id_type": "union_id"})["record"]
+            data = self.request("GET", f"/bitable/v1/apps/{self.s.base_id}/tables/{self.s.sku_table_id}/records/{record_id}",
+                                params={"user_id_type": "union_id"}, timeout=timeout)["record"]
             return {"record_id": data["record_id"], **data["fields"]}
         return next((r for r in self.records(self.s.sku_table_id) if r["record_id"] == record_id), None)
 
@@ -400,6 +401,8 @@ class FeishuGateway:
             headers={"Authorization": "Bearer " + self.access_token()},
             timeout=20,
         ) as response:
+            if response.is_error:
+                response.read()
             response.raise_for_status()
             if response.status_code != 200:
                 raise ValueError("Product image download did not return content")

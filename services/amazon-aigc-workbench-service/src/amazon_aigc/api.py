@@ -50,6 +50,7 @@ from .domain import (
 )
 from .feishu import FeishuGateway
 from .jobs import enqueue
+from .legacy import LegacyAssets
 from .publication import withdraw_registration
 from .schemas import Command, DocumentWrite, JobRequest
 
@@ -71,6 +72,7 @@ def create_app(settings=None, db=None):
     s = settings or load_settings()
     db = db or Database(s.database_url)
     removal_source = FeishuGateway(s)
+    legacy_assets = LegacyAssets(db, s)
     download_slots = BoundedSemaphore(2)
 
     @asynccontextmanager
@@ -86,6 +88,7 @@ def create_app(settings=None, db=None):
         finally:
             if login_gateway:
                 login_gateway.close()
+            legacy_assets.close()
             db.close()
 
     app = FastAPI(title="amazon-aigc-workbench-service", version=__version__, lifespan=lifespan)
@@ -507,9 +510,7 @@ def create_app(settings=None, db=None):
             if not a:
                 fail("图片不存在", 404)
             get_item(c, user, a["work_item_id"])
-            if a.get("source_url", "") and a["source_url"].startswith("feishu-legacy:"):
-                from .legacy import ensure_asset
-                a = ensure_asset(c, s, a)
+        a = legacy_assets.prepare([a])[asset_id]
         if size and not download:
             from .media_previews import asset_preview
             try:
@@ -567,7 +568,6 @@ def create_app(settings=None, db=None):
             user = authenticate(c, request)
             delivery, _, info = delivery_download_context(c, user, delivery_id, short_name)
             assets = c.execute("SELECT * FROM assets WHERE id=ANY(%s)", (delivery["asset_ids"],)).fetchall()
-            by_id = {str(a["id"]): a for a in assets}
         folder = info["folder"]
         download_slots.acquire()
         temporary = None
@@ -580,6 +580,7 @@ def create_app(settings=None, db=None):
                 download_slots.release()
 
         try:
+            by_id = legacy_assets.prepare(assets)
             cache = s.storage_root.parent / 'download-cache'
             cache.mkdir(parents=True, exist_ok=True)
             fd, name = tempfile.mkstemp(prefix='delivery-', suffix='.zip', dir=cache)
@@ -587,11 +588,7 @@ def create_app(settings=None, db=None):
             temporary = Path(name)
             with zipfile.ZipFile(temporary, "w", zipfile.ZIP_STORED) as z:
                 for i, aid in enumerate(delivery["asset_ids"], 1):
-                    a = by_id[str(aid)]
-                    if (a.get("source_url") or "").startswith("feishu-legacy:"):
-                        from .legacy import ensure_asset
-                        with db.connection() as c:
-                            a = ensure_asset(c, s, a)
+                    a = by_id[aid]
                     path = asset_path(s.storage_root, a)
                     entry = zipfile.ZipInfo(folder + "/" + str(i).zfill(2) + "_" + archive_filename(a["name"]), localtime()[:6])
                     digest = hashlib.sha256()

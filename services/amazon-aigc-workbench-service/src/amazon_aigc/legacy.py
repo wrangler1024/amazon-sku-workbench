@@ -3,8 +3,11 @@ import hashlib
 import json
 import logging
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
@@ -141,7 +144,7 @@ def migrate(c, settings, rows, *, commit=False):
     return result
 
 
-def log_attachment_error(record_id, asset_id, stage, exc):
+def _feishu_error(exc):
     status = code = request_id = None
     if isinstance(exc, FeishuApiError):
         code = exc.code
@@ -158,14 +161,65 @@ def log_attachment_error(record_id, asset_id, stage, exc):
             error = body.get("error")
             if not request_id and isinstance(error, dict):
                 request_id = error.get("log_id")
+    return (
+        status,
+        code if type(code) is int else None,
+        request_id if isinstance(request_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request_id) else None,
+    )
+
+
+def log_attachment_error(record_id, asset_id, stage, exc):
+    status, code, request_id = _feishu_error(exc)
     # Keep response bodies, attachment URLs and authorization headers out of logs.
     logger.warning(
         "Legacy attachment read failed stage=%s record_id=%s asset_id=%s error=%s "
         "upstream_status=%s feishu_code=%s feishu_request_id=%s",
         stage, record_id, asset_id, type(exc).__name__, status,
-        code if type(code) is int else None,
-        request_id if isinstance(request_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request_id) else None,
+        code, request_id,
     )
+
+
+def _read_with_retry(operation):
+    try:
+        return operation()
+    except (httpx.HTTPError, FeishuApiError) as exc:
+        status, code, _ = _feishu_error(exc)
+        if not (isinstance(exc, httpx.TransportError) or status in (429, 500, 502, 503, 504)
+                or code in (1254290, 1254607)):
+            raise
+        time.sleep(0.35)
+        return operation()
+
+
+def _read_attachment(gateway, link, asset_id):
+    original = link["attachment"]
+    record_id = link["record_id"]
+    stage = "file"
+
+    def fetch(attachment):
+        return _read_with_retry(lambda: gateway.product_image(attachment, max_bytes=300_000_000))
+
+    try:
+        try:
+            # The migration stores an app-scoped attachment reference for the same file token.
+            return fetch(original)
+        except httpx.HTTPStatusError as exc:
+            status, code, _ = _feishu_error(exc)
+            if status not in (400, 403, 404) or code in (1254290, 1254607):
+                raise
+        except (ValueError, KeyError, TypeError):
+            # Older snapshots can omit the context required by advanced Base permissions.
+            pass
+        stage = "record"
+        row = _read_with_retry(lambda: gateway.record(record_id, timeout=12))
+        attachment = next(
+            a for a in (row or {}).get(link["field_name"], []) if a.get("file_token") == original["file_token"]
+        )
+        stage = "file"
+        return fetch(attachment)
+    except (httpx.HTTPError, FeishuApiError, ValueError, KeyError, TypeError, StopIteration) as exc:
+        log_attachment_error(record_id, asset_id, stage, exc)
+        raise StorageError("历史成品图暂时无法读取，请稍后重试") from None
 
 
 def ensure_asset(c, settings, asset, gateway=None):
@@ -183,27 +237,63 @@ def ensure_asset(c, settings, asset, gateway=None):
         logger.warning("Legacy attachment mapping missing asset_id=%s", asset["id"])
         raise StorageError("历史成品图的来源记录缺失，请联系管理员")
     gateway = gateway or FeishuGateway(settings)
-    stage = "record"
+    data = _read_attachment(gateway, link, asset["id"])
+    stage = "size"
     try:
-        row = gateway.record(link["record_id"])
-        original = link["attachment"]
-        attachment = next(
-            (a for a in (row or {}).get(link["field_name"], []) if a.get("file_token") == original["file_token"]),
-            original,
-        )
-        stage = "file"
-        data = gateway.product_image(attachment, max_bytes=300_000_000)
-        stage = "size"
-        expected = original.get("size")
+        expected = link["attachment"].get("size")
         if expected and len(data) != expected:
             raise ValueError("Legacy original byte size mismatch")
         stage = "checksum"
         digest = hashlib.sha256(data).hexdigest()
         if asset["sha256"] != "pending" and asset["sha256"] != digest:
             raise ValueError("Legacy original checksum mismatch")
-    except (httpx.HTTPError, FeishuApiError, ValueError, KeyError, TypeError) as exc:
+    except ValueError as exc:
         log_attachment_error(link["record_id"], asset["id"], stage, exc)
         raise StorageError("历史成品图暂时无法读取，请稍后重试") from None
     publish_bytes(settings.storage_root, asset['object_key'], data, mime=asset['mime'])
     c.execute("UPDATE assets SET sha256=%s,size_bytes=%s WHERE id=%s", (digest, len(data), asset["id"]))
     return {**asset, "sha256": digest, "size_bytes": len(data)}
+
+
+class LegacyAssets:
+    """Share in-flight reads between previews and ZIPs and cap cold materialization."""
+
+    def __init__(self, db, settings):
+        self.db = db
+        self.settings = settings
+        self.gateway = FeishuGateway(settings)
+        self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="legacy-asset")
+        self.lock = Lock()
+        self.pending = {}
+
+    def close(self):
+        self.pool.shutdown(cancel_futures=True)
+
+    def _materialize(self, asset_id):
+        try:
+            with self.db.connection() as c:
+                asset = c.execute("SELECT * FROM assets WHERE id=%s FOR UPDATE", (asset_id,)).fetchone()
+                if not asset:
+                    raise StorageError("历史成品图的来源记录缺失，请联系管理员")
+                return ensure_asset(c, self.settings, asset, self.gateway)
+        finally:
+            with self.lock:
+                self.pending.pop(asset_id, None)
+
+    def prepare(self, assets):
+        ready = {}
+        waiting = {}
+        with self.lock:
+            for asset in assets:
+                asset_id = asset["id"]
+                if ((asset.get("source_url") or "").startswith("feishu-legacy:")
+                        and (asset["sha256"] == "pending"
+                             or not (self.settings.storage_root / asset["object_key"]).is_file())):
+                    if asset_id not in self.pending:
+                        self.pending[asset_id] = self.pool.submit(self._materialize, asset_id)
+                    waiting[asset_id] = self.pending[asset_id]
+                else:
+                    ready[asset_id] = asset
+        for asset_id, result in waiting.items():
+            ready[asset_id] = result.result()
+        return ready

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.10 — 2026-12-03
+
+API 0.29.8 reads historical artwork using the saved Feishu attachment references. Preview and archive requests share concurrent reads of the same original. An archive can prepare up to three originals in parallel before packaging them in delivery order. Downloads keep the existing size and checksum verification.
+
 ## 0.10.9 — 2026-12-03
 
 API 0.29.7 returns a retryable response when historical artwork cannot be read from Feishu. Logs identify the failed step and attachment and retain the upstream status, business error code and request ID when available. A successful retry downloads the full archive.
