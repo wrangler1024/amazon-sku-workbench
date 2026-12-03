@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.9 — 2026-12-03
+
+API 0.29.7 returns a retryable response when historical artwork cannot be read from Feishu. Logs identify the failed step and attachment and retain the upstream status, business error code and request ID when available. A successful retry downloads the full archive.
+
 ## 0.10.8 — 2026-12-03
 
 API 0.29.6 and editor 0.26.7 support explicitly assigned editors for individual approved items. Edits keep the current owner and use existing version checks. SQL 024 adds the grant table.

@@ -1,17 +1,22 @@
 """One-time audited cutover of native artwork. Never write selection data."""
 import hashlib
 import json
+import logging
 import re
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
 from zoneinfo import ZoneInfo
 
+import httpx
 from psycopg.types.json import Jsonb
 
+from .asset_storage import StorageError, asset_path, publish_bytes
 from .config import PRODUCTION_BASE, PRODUCTION_TABLE
-from .feishu import value
+from .feishu import FeishuApiError, FeishuGateway, value
 from .sync import reference_urls, supplier_urls
+
+logger = logging.getLogger(__name__)
 
 STATES = {"制图中": "working", "待验收": "pending", "待返修": "revision"}
 
@@ -136,11 +141,37 @@ def migrate(c, settings, rows, *, commit=False):
     return result
 
 
+def log_attachment_error(record_id, asset_id, stage, exc):
+    status = code = request_id = None
+    if isinstance(exc, FeishuApiError):
+        code = exc.code
+    elif isinstance(exc, httpx.HTTPStatusError):
+        response = exc.response
+        status = response.status_code
+        request_id = response.headers.get("x-tt-logid") or response.headers.get("x-request-id")
+        try:
+            body = response.json()
+        except (ValueError, httpx.ResponseNotRead):
+            body = {}
+        if isinstance(body, dict):
+            code = body.get("code")
+            error = body.get("error")
+            if not request_id and isinstance(error, dict):
+                request_id = error.get("log_id")
+    # Keep response bodies, attachment URLs and authorization headers out of logs.
+    logger.warning(
+        "Legacy attachment read failed stage=%s record_id=%s asset_id=%s error=%s "
+        "upstream_status=%s feishu_code=%s feishu_request_id=%s",
+        stage, record_id, asset_id, type(exc).__name__, status,
+        code if type(code) is int else None,
+        request_id if isinstance(request_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request_id) else None,
+    )
+
+
 def ensure_asset(c, settings, asset, gateway=None):
     """Cache a legacy original through the pinned Feishu attachment endpoint."""
     path = settings.storage_root / asset["object_key"]
     if asset["sha256"] != "pending":
-        from .asset_storage import asset_path
         try:
             path = asset_path(settings.storage_root, asset)
         except FileNotFoundError:
@@ -149,19 +180,30 @@ def ensure_asset(c, settings, asset, gateway=None):
         return asset
     link = c.execute("SELECT * FROM legacy_attachment_links WHERE asset_id=%s", (asset["id"],)).fetchone()
     if not link:
-        raise ValueError("Original file missing")
-    from .feishu import FeishuGateway
+        logger.warning("Legacy attachment mapping missing asset_id=%s", asset["id"])
+        raise StorageError("历史成品图的来源记录缺失，请联系管理员")
     gateway = gateway or FeishuGateway(settings)
-    row = gateway.record(link["record_id"])
-    a = next((a for a in (row or {}).get(link["field_name"], []) if a.get("file_token") == link["attachment"]["file_token"]), link["attachment"])
-    data = gateway.product_image(a, max_bytes=300_000_000)
-    expected = link["attachment"].get("size")
-    if expected and len(data) != expected:
-        raise ValueError("Legacy original byte size mismatch")
-    digest = hashlib.sha256(data).hexdigest()
-    if asset["sha256"] != "pending" and asset["sha256"] != digest:
-        raise ValueError("Legacy original checksum mismatch")
-    from .asset_storage import publish_bytes
+    stage = "record"
+    try:
+        row = gateway.record(link["record_id"])
+        original = link["attachment"]
+        attachment = next(
+            (a for a in (row or {}).get(link["field_name"], []) if a.get("file_token") == original["file_token"]),
+            original,
+        )
+        stage = "file"
+        data = gateway.product_image(attachment, max_bytes=300_000_000)
+        stage = "size"
+        expected = original.get("size")
+        if expected and len(data) != expected:
+            raise ValueError("Legacy original byte size mismatch")
+        stage = "checksum"
+        digest = hashlib.sha256(data).hexdigest()
+        if asset["sha256"] != "pending" and asset["sha256"] != digest:
+            raise ValueError("Legacy original checksum mismatch")
+    except (httpx.HTTPError, FeishuApiError, ValueError, KeyError, TypeError) as exc:
+        log_attachment_error(link["record_id"], asset["id"], stage, exc)
+        raise StorageError("历史成品图暂时无法读取，请稍后重试") from None
     publish_bytes(settings.storage_root, asset['object_key'], data, mime=asset['mime'])
     c.execute("UPDATE assets SET sha256=%s,size_bytes=%s WHERE id=%s", (digest, len(data), asset["id"]))
     return {**asset, "sha256": digest, "size_bytes": len(data)}
