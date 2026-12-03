@@ -10,7 +10,7 @@ from .tmapi_collector import identify
 
 
 def pair(c, user, item_id, revision, data):
-    item = get_item(c, user, item_id, True)
+    item = get_item(c, user, item_id, True, content=True)
     doc = get_doc(c, item_id, revision)
     if c.execute(
         "SELECT 1 FROM artwork_tasks WHERE document_id=%s AND state NOT IN ('accepted','withdrawn')", (doc["id"],)

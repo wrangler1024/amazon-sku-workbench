@@ -57,6 +57,22 @@ def active_artist(user):
     )
 
 
+def has_content_grant(c, user, item):
+    if (
+        not user.get("internal")
+        or not {"operator", "supervisor"}.intersection(user["roles"])
+        or not item["group_name"]
+        or item["group_name"] not in (user.get("groups") or [])
+        or item["review_status"] != "审核通过"
+        or item["removed_at"]
+    ):
+        return False
+    return bool(c.execute(
+        "SELECT 1 FROM work_item_content_editors WHERE work_item_id=%s AND user_id=%s AND owner_id=%s",
+        (item["id"], user["id"], item["owner_id"]),
+    ).fetchone())
+
+
 def can_read(c, user, item):
     from .roster_sync import fresh
 
@@ -78,6 +94,8 @@ def can_read(c, user, item):
     if is_admin(user) or str(item["owner_id"]) == str(user["id"]):
         return True
     if "supervisor" in user["roles"] and item["group_name"] in user["groups"]:
+        return True
+    if has_content_grant(c, user, item):
         return True
     if "art_lead" in user["roles"]:
         return bool(
@@ -101,14 +119,16 @@ def require_active_item(item):
         fail("商品已移出工作台，请刷新列表")
 
 
-def get_item(c, user, item_id, write=False, *, for_update=False):
+def get_item(c, user, item_id, write=False, *, for_update=False, content=False):
     locking = " FOR UPDATE" if write or for_update else ""
     item = c.execute("SELECT * FROM work_items WHERE id=%s" + locking, (item_id,)).fetchone()
     if not item or not can_read(c, user, item):
         fail("记录不存在或无访问权限", 404)
     if write and user.get("read_only_preview"):
         fail("管理员只读预览不允许修改", 403)
-    if write and not (is_admin(user) or str(item["owner_id"]) == str(user["id"])):
+    if write and not (
+        is_admin(user) or str(item["owner_id"]) == str(user["id"]) or (content and has_content_grant(c, user, item))
+    ):
         fail("仅内容负责人可修改", 403)
     if locking:
         require_active_item(item)
@@ -281,6 +301,7 @@ def detail(c, user, item_id, compact=False):
             "source_identity": identifiers,
             "listing_policy": listing_policy(listing_context, identifiers, confirmed=bool(doc["facts_version"])),
             "item": public_item(item, include_sources=True),
+            "can_edit_content": not user.get("read_only_preview") and has_content_grant(c, user, item),
             "legacy_brief": value(legacy["snapshot"].get("制图需求说明")) if legacy else "",
             "document": doc,
             "editing": editing_status(doc, tasks[0] if tasks else None),
@@ -305,7 +326,7 @@ def detail(c, user, item_id, compact=False):
 
 
 def write_document(c, user, item_id, write, *, allow_pairing=False):
-    item = get_item(c, user, item_id, True)
+    item = get_item(c, user, item_id, True, content=True)
     if item["editor_mode"] == "pan_eu" and write.section in ("listing", "brief"):
         fail("当前商品已启用欧洲多站计划，请在多站编辑区保存或刷新工作台")
     doc = get_doc(c, item_id, write.revision)
@@ -458,7 +479,7 @@ def remove_supplier(c, user, item_id, revision, data):
     from .schemas import DocumentWrite
 
     c.execute("SELECT pg_advisory_xact_lock(58017002)")
-    get_item(c, user, item_id, True)
+    get_item(c, user, item_id, True, content=True)
     doc = get_doc(c, item_id, revision)
     sources = doc["body"].get("sources") or []
     source = next((s for s in sources if s.get("id") == data.get("source_id") and s.get("kind") == "supplier"), None)
@@ -517,13 +538,15 @@ def reopen_edit(c, user, item_id, revision, data):
         fail("请选择产品资料、文案或图需", 422)
     # Use the same lock as claiming/starting/withdrawing before reading task state.
     c.execute("SELECT pg_advisory_xact_lock(58017002)")
-    get_item(c, user, item_id, True)
+    item = get_item(c, user, item_id, True, content=True)
     doc = get_doc(c, item_id, revision)
     active = c.execute(
         "SELECT * FROM artwork_tasks WHERE document_id=%s AND state NOT IN ('accepted','withdrawn') FOR UPDATE",
         (doc["id"],),
     ).fetchone()
     if section != "listing" and active:
+        if not (is_admin(user) or str(item["owner_id"]) == str(user["id"])):
+            fail("有制作任务时，请由内容负责人重新开启产品资料或图需", 403)
         if active["state"] not in ("pool", "waiting"):
             fail("当前批次已开工，请完成制作与验收后再修改产品资料或图需；文案可单独修改")
         withdraw_unstarted_artwork(c, item_id, user, active, "发起内容修改")

@@ -30,7 +30,7 @@ def _touch(c, doc):
 
 
 def _plan_item(c, user, item_id, revision):
-    item = get_item(c, user, item_id, True)
+    item = get_item(c, user, item_id, True, content=True)
     doc = get_doc(c, item_id, revision)
     if item["site"] not in SOURCES or item["editor_mode"] != "pan_eu":
         fail("当前商品未启用欧洲多站计划", 422)

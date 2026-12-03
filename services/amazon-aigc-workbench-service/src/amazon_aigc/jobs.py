@@ -10,7 +10,8 @@ from psycopg.types.json import Jsonb
 from .capacity import claim, daily_usage
 from .collector import CollectionError, collect, validate_url
 from .domain import event, fail, get_doc, get_item, serial
-from .listing_keywords import REQUIRED as LISTING_KEYWORDS_REQUIRED, has_listing_keywords
+from .listing_keywords import REQUIRED as LISTING_KEYWORDS_REQUIRED
+from .listing_keywords import has_listing_keywords
 from .model_gateway import PROMPT_VERSION, GenerationError, generate
 from .source_pipeline import advance_models, attach_sources, collection_report, input_stamp, queue_source
 
@@ -18,7 +19,7 @@ NATIVE_COLLECTION_SLOT = threading.BoundedSemaphore(1)
 
 
 def enqueue(c, user, item_id, request, settings):
-    item = get_item(c, user, item_id, True)
+    item = get_item(c, user, item_id, True, content=True)
     doc = get_doc(c, item_id, request.revision)
     allowed = ("url", "kind", "source_id") if request.kind == "source" else ("provider", "task", "market_targets")
     payload = {k: request.payload[k] for k in allowed if k in request.payload}

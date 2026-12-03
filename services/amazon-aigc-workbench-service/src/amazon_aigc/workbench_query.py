@@ -28,6 +28,10 @@ def permission(user):
         parts = ['w.owner_id=%(actor)s']
         if 'supervisor' in roles:
             parts.append('w.group_name=ANY(%(groups)s)')
+        if user.get('internal') and {'operator', 'supervisor'}.intersection(roles):
+            parts.append("""(w.group_name=ANY(%(groups)s) AND w.review_status='审核通过' AND w.removed_at IS NULL
+                AND EXISTS(SELECT 1 FROM work_item_content_editors e
+                WHERE e.work_item_id=w.id AND e.user_id=%(actor)s AND e.owner_id=w.owner_id))""")
         if 'art_lead' in roles:
             parts.append("EXISTS(SELECT 1 FROM artwork_tasks x WHERE x.document_id=d.id AND x.state<>'withdrawn')")
         elif 'artist' in roles:

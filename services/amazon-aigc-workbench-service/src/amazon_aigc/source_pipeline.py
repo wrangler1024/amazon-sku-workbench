@@ -242,7 +242,7 @@ def advance_models(c):
 
 
 def resume(c, user, item_id, job_id, command):
-    get_item(c, user, item_id, True)
+    get_item(c, user, item_id, True, content=True)
     doc = get_doc(c, item_id, command.revision)
     job = c.execute("SELECT * FROM jobs WHERE id=%s AND work_item_id=%s FOR UPDATE", (job_id, item_id)).fetchone()
     if not job or job["kind"] != "model" or job["state"] != "waiting_input":

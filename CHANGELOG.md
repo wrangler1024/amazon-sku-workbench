@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.8 — 2026-12-03
+
+API 0.29.6 and editor 0.26.7 support explicitly assigned editors for individual approved items. Edits keep the current owner and use existing version checks. SQL 024 adds the grant table.
+
 ## 0.10.7 — 2026-12-03
 
 API 0.29.5 allows market artwork deliveries to include extra originals once they meet the brief's minimum image count. Editor 0.26.6 shows the minimum, the selected count and any reason submission is unavailable.
