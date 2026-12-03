@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.11 — 2026-12-03
+
+The 0.29.9 sync worker processes new owner handovers before retrying older failures. It can use a verified identity scoped to the Base and table when draft evidence is ambiguous. The sync worker updates the owner of linked historical artwork and retains unlinked historical entries in the Base.
+
 ## 0.10.10 — 2026-12-03
 
 API 0.29.8 reads historical artwork using the saved Feishu attachment references. Preview and archive requests share concurrent reads of the same original. An archive can prepare up to three originals in parallel before packaging them in delivery order. Downloads keep the existing size and checksum verification.

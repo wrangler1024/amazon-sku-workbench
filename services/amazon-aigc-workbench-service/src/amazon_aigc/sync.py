@@ -172,8 +172,6 @@ def _import_page(c, gateway, rows, batch_id):
     with c.transaction():
         for row in rows:
             legacy = c.execute("SELECT cohort FROM legacy_migration_records WHERE base_id=%s AND table_id=%s AND record_id=%s", (gateway.s.base_id, gateway.s.sku_table_id, row["record_id"])).fetchone()
-            if legacy and legacy["cohort"] == "history":
-                continue
             b = c.execute(
                 "SELECT b.work_item_id, w.source_revision, w.owner_id, w.group_name, w.editor_mode "
                 "FROM external_bindings b JOIN work_items w ON w.id=b.work_item_id "
@@ -213,6 +211,9 @@ def _import_page(c, gateway, rows, batch_id):
             )
             if subject and (previous is None or owner_changed or state_stale):
                 _save_source_owner_state(c, gateway, row, subject, owner_name)
+            if legacy and legacy["cohort"] == "history" and not b:
+                # Archived rows can update their Base owner fields without creating workbench tasks.
+                continue
             status = value(row.get("审核状态"))
             name = value(row.get("中文品名"))
             site = value(row.get("目标站点"))
@@ -335,7 +336,8 @@ def _person_identity(c, tenant, subject):
     if not subject:
         return None
     target = c.execute(
-        "SELECT user_id FROM external_identities WHERE tenant=%s AND subject=%s LIMIT 1",
+        "SELECT user_id FROM external_identities WHERE tenant=%s AND subject=%s "
+        "AND provider IN ('feishu','feishu_union') LIMIT 1",
         (tenant, subject),
     ).fetchone()
     if not target:
@@ -389,6 +391,10 @@ def _submitter_id_directory(rows):
     return result
 
 
+def owner_handover_identity_provider(gateway):
+    return f"feishu_base_submitter:{gateway.s.base_id}:{gateway.s.sku_table_id}"
+
+
 def _resolve_owner(c, gateway, subject, roster, submitter_ids):
     person = _person_identity(c, gateway.s.tenant, subject)
     if not person:
@@ -403,9 +409,23 @@ def _resolve_owner(c, gateway, subject, roster, submitter_ids):
     person["name"] = configured.get("name") or person["name"]
     person["groups"] = configured["groups"]
     person["group"] = configured["groups"][0]
-    person["submitter_id"] = submitter_ids.get(subject) or submitter_ids.get(person["open_id"])
+    verified = c.execute(
+        "SELECT subject FROM external_identities WHERE provider=%s AND tenant=%s AND user_id=%s LIMIT 2",
+        (owner_handover_identity_provider(gateway), gateway.s.tenant, person["user_id"]),
+    ).fetchall()
+    if len(verified) > 1:
+        raise RuntimeError("已核验的Base应用身份映射冲突")
+    person["submitter_id"] = (
+        verified[0]["subject"] if verified else submitter_ids.get(subject) or submitter_ids.get(person["open_id"])
+    )
     if not person["submitter_id"]:
         raise RuntimeError("缺少该运营的Base应用身份映射，请先让本人保存一条选品草稿")
+    verified_owner = c.execute(
+        "SELECT user_id FROM external_identities WHERE provider=%s AND tenant=%s AND subject=%s",
+        (owner_handover_identity_provider(gateway), gateway.s.tenant, person["submitter_id"]),
+    ).fetchone()
+    if verified_owner and verified_owner["user_id"] != person["user_id"]:
+        raise RuntimeError("Base应用身份映射已核验为其他运营")
     registered = _identity(c, gateway.s.tenant, person["submitter_id"])
     if registered and registered["id"] != person["user_id"]:
         raise RuntimeError("Base应用身份映射与工作台人员不一致")
@@ -458,7 +478,7 @@ def _base_log_fields(gateway, log, old_person, new_person):
     }
 
 
-def _sync_base_log(gateway, log, old_person, new_person):
+def _sync_base_log(gateway, log, old_person, new_person, existing_logs):
     if not getattr(gateway.s, "handover_log_table_id", ""):
         return None
     fields = _base_log_fields(gateway, log, old_person, new_person)
@@ -466,25 +486,22 @@ def _sync_base_log(gateway, log, old_person, new_person):
     if record_id:
         gateway.update_handover_log(record_id, fields)
         return record_id
-    existing = None
-    try:
-        existing = next(
-            (r for r in gateway.records(gateway.s.handover_log_table_id) if value(r.get("日志ID")) == fields["日志ID"]),
-            None,
-        )
-    except Exception:  # noqa: BLE001 -- creation below remains the durable path
-        existing = None
+    existing = existing_logs.get(fields["日志ID"])
     if existing:
-        gateway.update_handover_log(existing["record_id"], fields)
-        return existing["record_id"]
-    return gateway.create_handover_log(fields)
+        gateway.update_handover_log(existing, fields)
+        return existing
+    record_id = gateway.create_handover_log(fields)
+    existing_logs[fields["日志ID"]] = record_id
+    return record_id
 
 
 def process_owner_handovers(db, gateway, rows, submitter_ids=None):
     with db.connection() as c:
         pending = c.execute(
             "SELECT * FROM owner_handover_logs WHERE base_id=%s AND table_id=%s "
-            "AND state IN ('pending','failed') AND attempts<20 ORDER BY created_at,id LIMIT 20",
+            "AND state IN ('pending','failed') AND attempts<20 "
+            "ORDER BY (state='pending') DESC,"
+            "CASE WHEN state='pending' THEN created_at ELSE updated_at END,id LIMIT 20",
             (gateway.s.base_id, gateway.s.sku_table_id),
         ).fetchall()
     if not pending:
@@ -504,6 +521,7 @@ def process_owner_handovers(db, gateway, rows, submitter_ids=None):
         except Exception as exc:  # noqa: BLE001 -- report a bounded, sanitized handover failure
             roster_error = "人员配置读取失败: " + type(exc).__name__
     result = {"processed": 0, "succeeded": 0, "failed": 0}
+    existing_logs = None
     for candidate in pending:
         with db.connection() as c:
             log = c.execute("SELECT * FROM owner_handover_logs WHERE id=%s", (candidate["id"],)).fetchone()
@@ -603,7 +621,11 @@ def process_owner_handovers(db, gateway, rows, submitter_ids=None):
             )
             updated = c.execute("SELECT * FROM owner_handover_logs WHERE id=%s", (log["id"],)).fetchone()
         try:
-            record_id = _sync_base_log(gateway, updated, old_person, new_person)
+            if existing_logs is None and not updated["base_log_record_id"] and gateway.s.handover_log_table_id:
+                existing_logs = {
+                    value(row.get("日志ID")): row["record_id"] for row in gateway.records(gateway.s.handover_log_table_id)
+                }
+            record_id = _sync_base_log(gateway, updated, old_person, new_person, existing_logs if existing_logs is not None else {})
             if record_id and record_id != updated["base_log_record_id"]:
                 with db.connection() as c:
                     c.execute(

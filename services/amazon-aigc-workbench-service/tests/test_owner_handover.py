@@ -1,8 +1,9 @@
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
-from amazon_aigc.sync import import_records
+from amazon_aigc.sync import import_records, owner_handover_identity_provider
 
 
 @pytest.fixture(autouse=True)
@@ -324,4 +325,72 @@ def test_failed_handover_keeps_owner_until_confirmed_base_readback(db, setup, tm
     assert not gateway.updated
     assert gateway.logs["log-1"]["交接状态"] == "成功"
     with db.connection() as c:
+        assert c.execute("SELECT owner_id FROM work_items WHERE id=%s", (item,)).fetchone()["owner_id"] == users["other"]["id"]
+
+
+def test_reviewed_identity_can_resolve_ambiguous_rows_and_preserves_current_permissions(db, setup, tmp_path):
+    users, item, record_id, old_open, old_union, new_open, new_union = prepare(db, setup)
+    original = row(record_id, old_union, old_open)
+    gateway = Gateway(settings(tmp_path), [
+        original,
+        row("rec-proof-a", new_union, new_open, status="草稿"),
+        row("rec-proof-b", new_union, "ou_different", status="草稿"),
+    ], personnel(new_union))
+    import_records(db, gateway)
+    original["提交运营"] = [{"id": new_union, "name": "新运营"}]
+    with db.connection() as c:
+        c.execute("INSERT INTO external_identities(provider,tenant,subject,user_id) VALUES(%s,%s,%s,%s)",
+                  (owner_handover_identity_provider(gateway), gateway.s.tenant, new_open, users["other"]["id"]))
+    gateway.personnel = personnel(new_union, enabled=False)
+    assert import_records(db, gateway)["owner_handovers"]["failed"] == 1
+    with db.connection() as c:
+        assert c.execute("SELECT owner_id FROM work_items WHERE id=%s", (item,)).fetchone()["owner_id"] == users["operator"]["id"]
+    gateway.personnel = personnel(new_union)
+    assert import_records(db, gateway)["owner_handovers"]["succeeded"] == 1
+    assert gateway.updated[record_id]["提交运营ID"] == new_open
+
+
+def test_new_handover_is_not_blocked_by_twenty_old_failed_records(db, setup, tmp_path):
+    users, item, record_id, old_open, old_union, new_open, new_union = prepare(db, setup)
+    original = row(record_id, old_union, old_open)
+    missed = [row("rec-missed-" + str(i), "on_unmapped", "ou_unmapped", creator=old_union, status="草稿")
+              for i in range(20)]
+    gateway = Gateway(settings(tmp_path), [original, row("rec-valid", new_union, new_open, status="草稿"), *missed],
+                      personnel(new_union))
+    import_records(db, gateway)
+    with db.connection() as c:
+        for r in missed:
+            c.execute("""INSERT INTO owner_handover_logs(id,batch_id,change_key,base_id,table_id,record_id,
+                new_owner_subject,new_owner_name,state,attempts,created_at)
+                VALUES(%s,%s,%s,%s,%s,%s,'on_unmapped','synthetic','failed',1,now()-interval '1 day')""",
+                (uuid4(),uuid4(),r["record_id"],gateway.s.base_id,gateway.s.sku_table_id,r["record_id"]))
+    original["提交运营"] = [{"id": new_union}]
+    result = import_records(db, gateway)
+    assert result["owner_handovers"] == {"processed": 20, "succeeded": 1, "failed": 19}
+    with db.connection() as c:
+        work = c.execute("SELECT owner_id FROM work_items WHERE id=%s", (item,)).fetchone()
+    assert work["owner_id"] == users["other"]["id"]
+
+
+def test_handover_updates_linked_history_without_creating_tasks_for_unlinked_history(db, setup, tmp_path):
+    users, item, record_id, old_open, old_union, new_open, new_union = prepare(db, setup)
+    unlinked_id = "rec-unlinked-history"
+    records = [row(record_id, old_union, old_open), row(unlinked_id, old_union, old_open)]
+    gateway = Gateway(settings(tmp_path), [*records, row("rec-new-proof", new_union, new_open, status="草稿")],
+                      personnel(new_union))
+    with db.connection() as c:
+        for rid, work in ((record_id, item), (unlinked_id, None)):
+            c.execute("""INSERT INTO legacy_migration_records(base_id,table_id,record_id,cohort,fingerprint,snapshot,work_item_id)
+                VALUES(%s,%s,%s,'history','example','{}',%s)""", (gateway.s.base_id, gateway.s.sku_table_id, rid, work))
+    assert import_records(db, gateway)["created"] == 0
+    for r in records:
+        r["提交运营"] = [{"id": new_union}]
+    result = import_records(db, gateway)
+    assert result["created"] == 0
+    assert result["owner_handovers"] == {"processed": 2, "succeeded": 2, "failed": 0}
+    with db.connection() as c:
+        logs = {r["record_id"]: r["workbench_state"] for r in c.execute(
+            "SELECT record_id,workbench_state FROM owner_handover_logs"
+        ).fetchall()}
+        assert logs == {record_id: "succeeded", unlinked_id: "not_applicable"}
         assert c.execute("SELECT owner_id FROM work_items WHERE id=%s", (item,)).fetchone()["owner_id"] == users["other"]["id"]
