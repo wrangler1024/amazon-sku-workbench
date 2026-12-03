@@ -9,13 +9,18 @@ from .domain import active_artist, detail, event, fail, get_item, project, seria
 from .market_editor import activate_pending
 
 CHILD_ACTIONS = {"save-delivery", "deliver", "save-review", "review", "cancel-review"}
+MAX_MARKET_DELIVERY_IMAGES = 12
 
 
-def _assets(c, user, task, value, *, expected=None):
-    if not isinstance(value, list) or len(value) > 12 or len(set(map(str, value))) != len(value):
-        fail("交付图片列表无效或存在重复图片", 422)
-    if expected is not None and len(value) != expected:
-        fail("请交付本站完整" + str(expected) + "张套图，主图排在首位", 422)
+def _assets(c, user, task, value, *, minimum=None):
+    if not isinstance(value, list):
+        fail("交付图片列表无效", 422)
+    if len(value) > MAX_MARKET_DELIVERY_IMAGES:
+        fail(f"本站最多可交付 {MAX_MARKET_DELIVERY_IMAGES} 张图片。", 422)
+    if len(set(map(str, value))) != len(value):
+        fail("交付图片不可重复", 422)
+    if minimum is not None and len(value) < minimum:
+        fail(f"本站至少需交付 {minimum} 张，当前已选 {len(value)} 张。请补齐后提交。", 422)
     try:
         ids = [str(UUID(str(a))) for a in value]
     except (ValueError, TypeError):
@@ -74,8 +79,11 @@ def command(c, user, task, item, action, revision, data):
         if child["state"] not in ("working", "revision") or task["state"] in ("pool", "waiting", "withdrawn"):
             fail("请先开始制作，或从本站返修重新交付")
         brief = c.execute("SELECT body FROM content_versions WHERE id=%s", (task["brief_version"],)).fetchone()["body"]
-        expected = len(brief.get("plans") or []) or brief.get("image_count", 7)
-        ids = _assets(c, user, task, data.get("asset_ids", [str(x) for x in child["draft_asset_ids"]]), expected=expected if action == "deliver" else None)
+        minimum = len(brief.get("plans") or []) or brief.get("image_count", 7)
+        ids = _assets(
+            c, user, task, data.get("asset_ids", [str(x) for x in child["draft_asset_ids"]]),
+            minimum=minimum if action == "deliver" else None,
+        )
         note = data.get("note", child["draft_note"])
         if not isinstance(note, str) or len(note) > 4000:
             fail("交付说明最多4000字", 422)

@@ -58,16 +58,23 @@ def test_http_five_markets_confirm_deliver_review_and_exact_download(db, setup, 
         ids.append(r.json()["id"])
     # One pending language must not prevent the same artist uploading for another language.
     action("deliver",site=sites[0],asset_ids=ids)
-    extra=io.BytesIO();Image.new("RGB",(80,80),"blue").save(extra,"PNG")
-    upload=client.post(prefix+"/assets/upload",headers={"Authorization":"Bearer "+tokens["artist"],"Idempotency-Key":str(uuid4())},files={"file":("next-language.png",extra.getvalue(),"image/png")})
+    extra = io.BytesIO()
+    Image.new("RGB", (80, 80), "blue").save(extra, "PNG")
+    extra_blob = extra.getvalue()
+    upload=client.post(prefix+"/assets/upload",headers={"Authorization":"Bearer "+tokens["artist"],"Idempotency-Key":str(uuid4())},files={"file":("next-language.png",extra_blob,"image/png")})
     assert upload.status_code==200,upload.text
+    extra_id = upload.json()["id"]
     for site in sites:
+        includes_extra = site == sites[1]
+        site_ids = [*ids, extra_id] if includes_extra else ids
+        site_originals = [*original, extra_blob] if includes_extra else original
         if site==sites[0]:
             d=read()
         else:
-            action("save-delivery",site=site,asset_ids=ids,note="合成草稿")
-            d=action("deliver",site=site,asset_ids=ids)
+            action("save-delivery", site=site, asset_ids=site_ids, note="合成草稿")
+            d = action("deliver", site=site)
         delivery=next(m["current_delivery_id"] for m in d["task_markets"] if m["site"]==site)
+        assert next(row for row in d["deliveries"] if row["id"] == delivery)["asset_ids"] == site_ids
         d=action("review","operator",site=site,delivery_id=delivery,result="accepted")
         if cloud:
             # Every market ZIP must recover the original versions after cache/catalog loss.
@@ -80,8 +87,8 @@ def test_http_five_markets_confirm_deliver_review_and_exact_download(db, setup, 
         assert response.headers['content-type'].startswith('application/zip')
         assert not list((storage.parent/'download-cache').glob('*.zip'))
         with zipfile.ZipFile(io.BytesIO(response.content)) as z:
-            assert len(z.namelist())==2 and all('_'+site+'_' in name for name in z.namelist())
-            assert [hashlib.sha256(z.read(name)).digest() for name in z.namelist()]==[hashlib.sha256(blob).digest() for blob in original]
+            assert len(z.namelist()) == len(site_originals) and all('_'+site+'_' in name for name in z.namelist())
+            assert [hashlib.sha256(z.read(name)).digest() for name in z.namelist()] == [hashlib.sha256(blob).digest() for blob in site_originals]
     assert d["tasks"][0]["state"]=="accepted"
     if cloud:
         for path in storage.glob('uploads/*'):

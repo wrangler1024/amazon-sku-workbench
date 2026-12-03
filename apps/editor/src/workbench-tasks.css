@@ -62,3 +62,14 @@ body{min-width:360px}.prototype-shell{max-width:1480px}.demo-bar{display:flex;al
 .workbench-task-list .publish-head{padding:24px}.workbench-task-list .team-overview{margin:16px 24px}.workbench-task-list .task-state-filters{padding-top:8px}.workbench-task-list .task-table .table-product{min-width:220px}.art-gallery{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.gallery-note{padding:10px;display:grid;gap:7px;font-size:11px}.gallery-note textarea{width:100%;font-size:12px}.gallery-note p{white-space:pre-wrap;overflow-wrap:anywhere}.prototype-gallery .image-repair-field{margin:0}.task-detail-summary{margin-bottom:18px}.publication-copy-fields .version-select{width:230px}.review-save-hint{font-size:11px;color:var(--muted)}@media(max-width:1050px){.art-gallery{grid-template-columns:repeat(2,minmax(0,1fr))}}
 
 .list-refresh-status{margin:12px 22px 0;color:var(--muted);font-size:12px;text-align:right}
+
+.delivery-submit-status {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: right;
+}
+.delivery-submit-status strong { color: var(--ink); }

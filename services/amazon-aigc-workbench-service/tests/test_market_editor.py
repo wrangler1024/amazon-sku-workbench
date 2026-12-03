@@ -118,8 +118,14 @@ def test_market_full_kits_returns_download_and_queued_revisions(db, setup):
     cmd(db, setup, t, "claim")
     cmd(db, setup, t, "start")
     ids = [image(db, item, users["artist"], n) for n in range(2)]
-    with pytest.raises(HTTPException):
+    draft = cmd(db, setup, t, "save-delivery", "FR", asset_ids=ids[:1])
+    assert next(m for m in draft["task_markets"] if m["site"] == "FR")["draft_asset_ids"] == ids[:1]
+    with pytest.raises(HTTPException, match="至少需交付 2 张，当前已选 1 张") as insufficient:
         cmd(db, setup, t, "deliver", "FR", asset_ids=ids[:1])
+    assert insufficient.value.status_code == 422
+    with pytest.raises(HTTPException, match="本站最多可交付 12 张") as over_limit:
+        cmd(db, setup, t, "deliver", "FR", asset_ids=[str(uuid4()) for _ in range(13)])
+    assert over_limit.value.status_code == 422
     d = cmd(db, setup, t, "deliver", "FR", asset_ids=ids)
     assert d["tasks"][0]["current_delivery_id"] is None
     with db.connection() as c:

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.7 — 2026-12-03
+
+API 0.29.5 allows market artwork deliveries to include extra originals once they meet the brief's minimum image count. Editor 0.26.6 shows the minimum, the selected count and any reason submission is unavailable.
+
 ## 0.10.6 — 2026-12-01
 
 Editor 0.26.5 highlights internal review phrases and shows the affected fields when a copy is blocked. API 0.29.4 recognises explicit sample and supplier confirmation phrases.

@@ -14,10 +14,12 @@ One operator action generates the selected kind for all checked targets. Listing
 remain localized, while the shared image design is generated once. Batch confirmation
 is atomic and idempotent: invalid or stale input cannot partially confirm markets.
 
-One SKU artwork task contains independent target deliveries. Each delivery contains
-the complete ordered kit. Review notes, returns, versions and downloads belong to that
-market. Main images and textless assets may be reused without a separate shared-image
-upload or download entrance. The task is complete only when all selected markets pass.
+One SKU artwork task contains independent target deliveries. Each delivery includes the
+complete ordered kit and may contain extra images up to the 12-image limit per market.
+The confirmed brief sets the minimum. Review notes, returns, versions and downloads
+belong to that market. Main images and textless assets may be reused without a separate
+shared-image upload or download entrance. The task is complete only when all selected
+markets pass.
 
 Editing a shared draft is always allowed. Confirmed changes do not rewrite the version
 bound to an in-progress task. Revisions approved during production are queued as a

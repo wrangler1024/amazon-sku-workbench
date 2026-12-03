@@ -5,12 +5,15 @@ import {artworkFacts} from './factsHelpers';
 import {pendingEdit,legacyInFlight,legacyArchived} from './workbenchNavigation';
 import BriefReview from './BriefReview';
 import {textIssues} from './briefPolicy';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useId,useRef,useState} from 'react';
 import {Button,Field,Help,Icon,Modal,labels} from './prototype/ui';
 import {apiFetch,dateText} from './api';
 import {createReviewDraft,REVIEW_SAVE_DELAY,type ReviewSaveState} from './reviewDraft';
 import {briefFields,briefImageCount} from './briefHelpers';
 import {positionThumbnailPreview} from './thumbnailPreview';
+
+const MAX_MARKET_DELIVERY_IMAGES = 12;
+
 function handoffHistoryLabel(detail:any) {
  const action:Record<string,string>={pool:'退回公共池',transfer:'转给 '+(detail.successor_name||'接手美工'),follow:'跟进验收'};
  return ['美工离职交接',detail.source_name,action[detail.action],detail.reason].filter(Boolean).join(' · ');
@@ -62,6 +65,21 @@ export function Gallery({ids=[],assets=[],zoom,notes={},editNotes,onNotes,remove
 export function ArtworkPage({market,replaceImage,reuseControl,readOnly=false,mode,onJump,error,beforeLeave,data,task,packet,people,user,canEdit,lead,artist,busy,command,assign,upload,uploadIds,setUploadIds,note,setNote,copy,zoom}:any){
  const [person,setPerson]=useState(''),[dialog,setDialog]=useState(''),[reason,setReason]=useState('');
  const own=task?.assignee_id===user.id,delivery=data.deliveries.find((d:any)=>d.id===task?.current_delivery_id),brief=data.versions.find((v:any)=>v.id===task?.brief_version)?.body||{},facts=artworkFacts(data,task),canReview=!readOnly&&mode==='review'&&canEdit&&!own&&task?.state==='pending';
+ const deliveryStatusId = useId();
+ const plannedImages = briefImageCount(brief);
+ const selectedImages = uploadIds.length;
+ const requiredImages = market ? plannedImages : 1;
+ const imageGap = requiredImages - selectedImages;
+ let deliveryBlockReason = '';
+ if (busy) {
+  deliveryBlockReason = '正在处理，请稍候。';
+ } else if (market && selectedImages > MAX_MARKET_DELIVERY_IMAGES) {
+  deliveryBlockReason = `本站最多可交付 ${MAX_MARKET_DELIVERY_IMAGES} 张，请移除 ${selectedImages - MAX_MARKET_DELIVERY_IMAGES} 张。`;
+ } else if (market && imageGap > 0) {
+  deliveryBlockReason = `还差 ${imageGap} 张，请补齐后提交。`;
+ } else if (selectedImages === 0) {
+  deliveryBlockReason = '请先上传原图。';
+ }
  const [notes,setNotes]=useState<any>(delivery?.image_notes||{}),[reviewNote,setReviewNote]=useState(delivery?.review_note||'');
  const [saveState,setSaveState]=useState<ReviewSaveState>({dirty:false,saving:false,error:''}),[composing,setComposing]=useState(false),[submitting,setSubmitting]=useState(false);
  const composition=useRef(false),submission=useRef(false),draftSave=useRef<ReturnType<typeof createReviewDraft>|null>(null);
@@ -83,18 +101,33 @@ export function ArtworkPage({market,replaceImage,reuseControl,readOnly=false,mod
  const waiting=Number(people.find((p:any)=>p.id===user.id)?.waiting||0),eligible=people.filter((p:any)=>p.eligible),canClaim=artist&&eligible.some((p:any)=>p.id===user.id)&&waiting<2;
  const currentDelivery=(delivery&&<section className="delivery-section" onCompositionStartCapture={()=>{composition.current=true;setComposing(true)}} onCompositionEndCapture={()=>{composition.current=false;setComposing(false)}}><div className="section-divider"><h3>当前交付 · 第 {delivery.market_version||delivery.version} 版</h3><span className={'pill '+(delivery.result==='accepted'?'green':delivery.result==='rejected'?'amber':'blue')}>{delivery.result==='accepted'?'验收通过':delivery.result==='rejected'?'需返修':'待验收'}</span></div><Gallery ids={delivery.asset_ids} assets={data.assets} zoom={zoom} notes={canReview?notes:delivery.image_notes} editNotes={canReview} onNotes={changeNotes}/><p className="subtext">{delivery.delivered_by_name&&'交付美工 · '+delivery.delivered_by_name}</p><p className="subtext">{delivery.note}</p>{!canReview&&delivery.review_note&&<div className="note-box">整体意见：{delivery.review_note}</div>}{canReview&&<section className="review-box"><h3>成品图验收</h3><Field label="整体意见（选填）" rows={3} value={reviewNote} onChange={changeReviewNote}/><span className="review-save-hint">{saveState.error?'保存失败，意见已保留：'+saveState.error:saveState.saving?'正在静默保存…':saveState.dirty?'输入结束后自动保存':'意见已保存'}</span><div className="live-actions">{saveState.error&&<Button disabled={busy||submitting||saveState.saving} onClick={saveReviewDraft}>重试保存意见</Button>}<Button disabled={busy||submitting||composing||(!reviewNote.trim()&&!Object.values(notes).some((v:any)=>v.trim()))} onClick={()=>review('rejected')}>退回返修</Button><Button kind="primary" disabled={busy||submitting||composing} onClick={()=>review('accepted')}>验收通过</Button></div></section>}{delivery.result==='accepted'&&<div className="live-actions">{!readOnly&&mode==='review'&&canEdit&&!own&&<Button disabled={busy} onClick={()=>setDialog('cancel-review')}>取消验收</Button>}<DeliveryDownload id={delivery.id}><Icon name="download"/>整套下载</DeliveryDownload></div>}{delivery.canceled_reviews?.length>0&&<details className="disclosure"><summary>已取消验收记录 · {delivery.canceled_reviews.length} 次</summary>{delivery.canceled_reviews.map((r:any,i:number)=><p key={i}>{dateText(r.canceled_at)} · 已取消验收通过 · {r.review_note}</p>)}</details>}</section>);
  return <>
- {mode==='tasks'&&<div className="live-actions">{own&&artist&&<Button kind="primary" onClick={()=>onJump('mine',data.item.id)}>去我的制图</Button>}{canEdit&&!own&&delivery&&<Button kind="primary" onClick={()=>onJump('review',data.item.id)}>查看交付</Button>}</div>}<div className="task-detail-summary"><span>执行美工 <strong>{task?.assignee_name||people.find((p:any)=>p.id===task?.assignee_id)?.name||(task?.assignee_id?'原执行美工':'公共待认领')}</strong></span><span>交付日期 <strong>{task?.due_date||'未设置'}</strong></span><span>策划建议 <strong>{briefImageCount(brief)} 张</strong></span><span>制作批次 <strong>{task?.batch}</strong></span><span className="pill blue">{labels[task?.state]}</span></div>
+ {mode==='tasks'&&<div className="live-actions">{own&&artist&&<Button kind="primary" onClick={()=>onJump('mine',data.item.id)}>去我的制图</Button>}{canEdit&&!own&&delivery&&<Button kind="primary" onClick={()=>onJump('review',data.item.id)}>查看交付</Button>}</div>}<div className="task-detail-summary"><span>执行美工 <strong>{task?.assignee_name||people.find((p:any)=>p.id===task?.assignee_id)?.name||(task?.assignee_id?'原执行美工':'公共待认领')}</strong></span><span>交付日期 <strong>{task?.due_date||'未设置'}</strong></span><span>策划建议 <strong>{plannedImages} 张</strong></span><span>制作批次 <strong>{task?.batch}</strong></span><span className="pill blue">{labels[task?.state]}</span></div>
  {mode==='review'&&currentDelivery}
  <div className="section-head"><h2><Icon name="file"/>本批次图需与素材</h2>{(artist||readOnly||(mode==='tasks'&&user.roles?.includes('admin')))&&<Button icon="copy" kind="soft" onClick={()=>copy(packet)}>一键复制图需到ChatGPT</Button>}</div>
  <BriefReview issues={textIssues(packet,data.brief_policy)}/><section className="original-brief"><div className="brief-heading"><h3>原始图需</h3><span className="subtext">运营已确认 · 本批次制作依据</span></div>{task?.legacy_takeover&&data.legacy_brief?<div className="candidate-block">{data.legacy_brief}</div>:<div className="brief-grid">{briefFields.map(([k,l])=><article key={k}><h4>{l}</h4><p>{brief[k]||'未填写'}</p></article>)}</div>}</section>
  <div className="demo-source-links">{Array.from(new Set([...(brief.references||[]),...(data.document.body.sources||[]).map((s:any)=>s.url),...(facts.components||[]).map((r:any)=>r.url)])).filter((url:any)=>/^https:\/\//.test(url)).map((url:any,i)=><a key={url} className="button text small" href={url} target="_blank" rel="noreferrer"><Icon name="external"/>{url.includes('1688.com')?'1688货源':'参考链接'} {i+1}</a>)}</div>
  {(facts.components||[]).filter((r:any)=>r.image_asset_ids?.length).map((r:any)=><details className="disclosure" key={r.id}><summary>{r.name} · {r.specification} · 组成产品图</summary><Gallery ids={r.image_asset_ids} assets={data.assets} zoom={zoom}/></details>)}
- <div className="brief-heading"><h3>套图策划建议</h3><Help text="本批次已确认的策划建议；交付张数按实际内容确定，至少1张。"/></div><div className="plans prototype-plans">{(brief.plans||[]).map((p:any,i:number)=><article className="plan-card" key={i}><div className="plan-top"><span className="plan-index">{String(i+1).padStart(2,'0')}</span><h3>{p.purpose}</h3></div><p>{p.composition}</p><div className="plan-copy"><small>{market?'本站图中文字':'图中文字'}</small><span>{(market?brief.market_texts?.[market.site]?.[i]:p.text)||'不添加文字'}</span></div></article>)}</div>
+ <div className="brief-heading"><h3>套图策划建议</h3><Help text={market ? `本站至少交付 ${requiredImages} 张，须包含本批次图需中的主图和副图。` : '本批次已确认的策划建议，交付张数按实际内容确定，至少 1 张。'}/></div><div className="plans prototype-plans">{(brief.plans||[]).map((p:any,i:number)=><article className="plan-card" key={i}><div className="plan-top"><span className="plan-index">{String(i+1).padStart(2,'0')}</span><h3>{p.purpose}</h3></div><p>{p.composition}</p><div className="plan-copy"><small>{market?'本站图中文字':'图中文字'}</small><span>{(market?brief.market_texts?.[market.site]?.[i]:p.text)||'不添加文字'}</span></div></article>)}</div>
  {mode==='tasks'&&task?.state==='pool'&&(artist||lead)&&<div className="task-action-card"><div><h3>公共待认领</h3><p>确认可以承接后认领，或由负责人指派。</p></div><div className="detail-action-buttons">{artist&&<Button kind="primary" disabled={busy||!canClaim} onClick={()=>command('claim')}>认领任务</Button>}{lead&&<><select aria-label="执行美工" value={person} onChange={e=>setPerson(e.target.value)}><option value="">选择在职美工</option>{eligible.map((p:any)=><option key={p.id} value={p.id}>{p.name}</option>)}</select><Button disabled={busy||!person} onClick={()=>assign(person,[task])}>指派任务</Button></>}</div></div>}
  {!readOnly&&mode==='mine'&&own&&task?.state==='waiting'&&<div className="task-action-card"><h3>准备开始制图</h3><div className="detail-action-buttons">{!data.handoff_asset_ids?.length&&<Button kind="text" onClick={()=>setDialog('return')}>退回公共池</Button>}<Button kind="primary" disabled={busy} onClick={()=>command('start')}>开始制图</Button></div></div>}
  {!readOnly&&canEdit&&['pool','waiting'].includes(task?.state)&&<div className="live-actions"><Button disabled={busy} onClick={()=>setDialog('withdraw')}>撤回图需</Button></div>}
  {mode!=='review'&&currentDelivery}
- {!readOnly&&mode==='mine'&&own&&['working','revision'].includes(task?.state)&&<section className="delivery-section"><div className="section-divider"><h3>{task.state==='revision'?'上传返修原图':'上传交付原图'}</h3></div><label className="live-upload" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!busy)upload(Array.from(e.dataTransfer.files))}}><Icon name="upload"/><strong>选择或拖入原图</strong><span>JPEG / PNG / WebP · 单张小于20 MB</span><input aria-label="上传交付原图" type="file" multiple disabled={busy} accept="image/jpeg,image/png,image/webp" onChange={e=>{upload(Array.from(e.target.files||[]));e.target.value=''}}/></label>{reuseControl}<Gallery ids={uploadIds} assets={data.assets} zoom={zoom} remove={(id:string)=>setUploadIds((old:string[])=>old.filter(x=>x!==id))}/>{market&&<div className="multi-target-checks">{uploadIds.map((id:string,i:number)=><span key={id}>{String(i+1).padStart(2,'0')} {i===0?'主图':'副图'}{replaceImage&&<label className="button text small">替换<input type="file" aria-label={'替换图片 '+(i+1)} hidden disabled={busy} accept="image/jpeg,image/png,image/webp" onChange={e=>{if(e.target.files?.[0])void replaceImage(i,e.target.files[0]);e.target.value=''}}/></label>}<Button kind="text small" disabled={busy||i===0} onClick={()=>setUploadIds((old:string[])=>{const next=[...old];[next[i-1],next[i]]=[next[i],next[i-1]];return next})}>前移</Button><Button kind="text small" disabled={busy||i===uploadIds.length-1} onClick={()=>setUploadIds((old:string[])=>{const next=[...old];[next[i],next[i+1]]=[next[i+1],next[i]];return next})}>后移</Button></span>)}</div>}<Field label="交付说明（选填）" rows={2} value={note} onChange={setNote}/><div className="live-actions"><span className="subtext">已选 {uploadIds.length} 张</span><Button kind="primary" disabled={busy||!uploadIds.length||!!market&&uploadIds.length!==briefImageCount(brief)} onClick={()=>command('deliver',{asset_ids:uploadIds,note})}>提交交付</Button></div></section>}
+ {!readOnly&&mode==='mine'&&own&&['working','revision'].includes(task?.state)&&<section className="delivery-section">
+  <div className="section-divider"><h3>{task.state==='revision'?'上传返修原图':'上传交付原图'}</h3></div>
+  <label className="live-upload" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(!busy)upload(Array.from(e.dataTransfer.files))}}><Icon name="upload"/><strong>选择或拖入原图</strong><span>JPEG / PNG / WebP · 单张小于20 MB</span><input aria-label="上传交付原图" type="file" multiple disabled={busy} accept="image/jpeg,image/png,image/webp" onChange={e=>{upload(Array.from(e.target.files||[]));e.target.value=''}}/></label>
+  {reuseControl}
+  <Gallery ids={uploadIds} assets={data.assets} zoom={zoom} remove={(id:string)=>setUploadIds((old:string[])=>old.filter(x=>x!==id))}/>
+  {market&&<div className="multi-target-checks">{uploadIds.map((id:string,i:number)=><span key={id}>{String(i+1).padStart(2,'0')} {i===0?'主图':'副图'}{replaceImage&&<label className="button text small">替换<input type="file" aria-label={'替换图片 '+(i+1)} hidden disabled={busy} accept="image/jpeg,image/png,image/webp" onChange={e=>{if(e.target.files?.[0])void replaceImage(i,e.target.files[0]);e.target.value=''}}/></label>}<Button kind="text small" disabled={busy||i===0} onClick={()=>setUploadIds((old:string[])=>{const next=[...old];[next[i-1],next[i]]=[next[i],next[i-1]];return next})}>前移</Button><Button kind="text small" disabled={busy||i===uploadIds.length-1} onClick={()=>setUploadIds((old:string[])=>{const next=[...old];[next[i],next[i+1]]=[next[i+1],next[i]];return next})}>后移</Button></span>)}</div>}
+  <Field label="交付说明（选填）" rows={2} value={note} onChange={setNote}/>
+  <div className="live-actions">
+   <div className="delivery-submit-status" id={deliveryStatusId} role="status">
+    <span>{market ? `本站至少交付 ${requiredImages} 张` : '至少上传 1 张'} · 已选 {selectedImages} 张</span>
+    {deliveryBlockReason&&<strong>{deliveryBlockReason}</strong>}
+   </div>
+   <Button kind="primary" disabled={Boolean(deliveryBlockReason)} aria-describedby={deliveryStatusId}
+    onClick={()=>command('deliver',{asset_ids:uploadIds,note})}>提交交付</Button>
+  </div>
+ </section>}
  {mode==='mine'&&own&&!readOnly&&['working','revision'].includes(task?.state)&&data.handoff_asset_ids?.length>0&&<details className="disclosure" open><summary>交接原文件</summary>
   {data.handoff_asset_ids.map((id:string)=>{const asset=data.assets.find((a:any)=>a.id===id);return asset&&<div key={id} className="live-actions"><DownloadLink path={'/api/assets/'+id+'?download=true'}>{asset.name}</DownloadLink>
    {asset.mime.startsWith('image/')&&<Button kind="text small" disabled={busy||uploadIds.includes(id)} onClick={()=>setUploadIds([...uploadIds,id])}>加入本次交付</Button>}</div>})}</details>}
