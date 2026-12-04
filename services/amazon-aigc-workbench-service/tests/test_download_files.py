@@ -218,3 +218,74 @@ def test_discarded_response_releases_archive_before_asgi_send(tmp_path):
     gc.collect()
     assert cleaned == [True]
     assert not path.exists()
+
+
+def test_legacy_prepare_skips_db_lock_when_verified_in_cos(tmp_path, monkeypatch):
+    from amazon_aigc.legacy import LegacyAssets
+
+    class ForbiddenDb:
+        def connection(self):
+            raise AssertionError("COS-indexed legacy asset must not open DB transaction or SELECT FOR UPDATE")
+
+    class FakeStore:
+        def __init__(self, indexed_keys):
+            self.indexed_keys = indexed_keys
+            self.calls = []
+
+        def _index(self, key, remote=False):
+            self.calls.append((key, remote))
+            return {"key": key, "sha256": "a" * 64, "version_id": "v1"} if key in self.indexed_keys else None
+
+    settings = Settings(database_url="postgresql://unused/test", storage_root=tmp_path / "assets", web_root=tmp_path / "web")
+    in_cos = {
+        "id": uuid4(),
+        "object_key": "legacy/in-cos",
+        "sha256": "a" * 64,
+        "size_bytes": 123,
+        "source_url": "feishu-legacy:tok-in-cos",
+    }
+    store = FakeStore({"legacy/in-cos"})
+    monkeypatch.setattr("amazon_aigc.legacy.store_for", lambda _root: store)
+
+    helper = LegacyAssets(ForbiddenDb(), settings)
+    try:
+        ready = helper.prepare([in_cos])
+        assert ready == {in_cos["id"]: in_cos}
+        assert store.calls == [("legacy/in-cos", True)]
+    finally:
+        helper.close()
+
+
+def test_legacy_prepare_still_materializes_pending_or_cos_missing_assets(tmp_path, monkeypatch):
+    from amazon_aigc.legacy import LegacyAssets
+
+    class FakeStore:
+        def _index(self, key, remote=False):
+            return {"key": key, "sha256": "b" * 64, "version_id": "v1"} if key == "legacy/pending-key" else None
+
+    settings = Settings(database_url="postgresql://unused/test", storage_root=tmp_path / "assets", web_root=tmp_path / "web")
+    pending_asset = {
+        "id": uuid4(),
+        "object_key": "legacy/pending-key",
+        "sha256": "pending",
+        "size_bytes": 10,
+        "source_url": "feishu-legacy:tok-pending",
+    }
+    missing_from_cos = {
+        "id": uuid4(),
+        "object_key": "legacy/not-in-cos",
+        "sha256": "c" * 64,
+        "size_bytes": 20,
+        "source_url": "feishu-legacy:tok-missing",
+    }
+    monkeypatch.setattr("amazon_aigc.legacy.store_for", lambda _root: FakeStore())
+
+    materialized = []
+    helper = LegacyAssets(object(), settings)
+    monkeypatch.setattr(helper, "_materialize", lambda aid: (materialized.append(aid), {"id": aid, "ok": True})[1])
+    try:
+        ready = helper.prepare([pending_asset, missing_from_cos])
+        assert sorted(materialized) == sorted([pending_asset["id"], missing_from_cos["id"]])
+        assert set(ready.keys()) == {pending_asset["id"], missing_from_cos["id"]}
+    finally:
+        helper.close()

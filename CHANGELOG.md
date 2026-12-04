@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.12 — 2026-12-04
+
+API 0.29.10 checks the verified COS index before materializing historical Feishu artwork whose local cache copy has been evicted. Already-migrated originals read from COS without acquiring database row locks, while pending or unindexed legacy originals still materialize through Feishu with existing size and checksum verification.
+
 ## 0.10.11 — 2026-12-03
 
 The 0.29.9 sync worker processes new owner handovers before retrying older failures. It can use a verified identity scoped to the Base and table when draft evidence is ambiguous. The sync worker updates the owner of linked historical artwork and retains unlinked historical entries in the Base.

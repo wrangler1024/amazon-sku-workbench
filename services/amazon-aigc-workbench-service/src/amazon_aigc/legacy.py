@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from psycopg.types.json import Jsonb
 
-from .asset_storage import StorageError, asset_path, publish_bytes
+from .asset_storage import StorageError, asset_path, publish_bytes, store_for
 from .config import PRODUCTION_BASE, PRODUCTION_TABLE
 from .feishu import FeishuApiError, FeishuGateway, value
 from .sync import reference_urls, supplier_urls
@@ -280,20 +280,34 @@ class LegacyAssets:
             with self.lock:
                 self.pending.pop(asset_id, None)
 
+    def _needs_materialize(self, asset):
+        if not (asset.get("source_url") or "").startswith("feishu-legacy:"):
+            return False
+        if asset["sha256"] == "pending":
+            return True
+        if (self.settings.storage_root / asset["object_key"]).is_file():
+            return False
+        store = store_for(self.settings.storage_root)
+        if store and store._index(asset["object_key"], remote=True):
+            return False
+        return True
+
     def prepare(self, assets):
         ready = {}
+        pending_assets = []
+        for asset in assets:
+            if self._needs_materialize(asset):
+                pending_assets.append(asset)
+            else:
+                ready[asset["id"]] = asset
         waiting = {}
-        with self.lock:
-            for asset in assets:
-                asset_id = asset["id"]
-                if ((asset.get("source_url") or "").startswith("feishu-legacy:")
-                        and (asset["sha256"] == "pending"
-                             or not (self.settings.storage_root / asset["object_key"]).is_file())):
+        if pending_assets:
+            with self.lock:
+                for asset in pending_assets:
+                    asset_id = asset["id"]
                     if asset_id not in self.pending:
                         self.pending[asset_id] = self.pool.submit(self._materialize, asset_id)
                     waiting[asset_id] = self.pending[asset_id]
-                else:
-                    ready[asset_id] = asset
-        for asset_id, result in waiting.items():
-            ready[asset_id] = result.result()
+            for asset_id, result in waiting.items():
+                ready[asset_id] = result.result()
         return ready
