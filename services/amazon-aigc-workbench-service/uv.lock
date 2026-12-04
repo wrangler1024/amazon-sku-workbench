@@ -9,7 +9,7 @@ resolution-markers = [
 
 [[package]]
 name = "amazon-aigc-workbench-service"
-version = "0.29.10"
+version = "0.29.11"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },

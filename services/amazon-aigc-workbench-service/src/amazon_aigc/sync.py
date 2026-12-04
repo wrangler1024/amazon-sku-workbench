@@ -10,6 +10,53 @@ from psycopg.types.json import Jsonb
 from .feishu import FeishuApiError, SkuScanError, value
 from .product_images import cache_product_images
 
+_REVIEW_FINGERPRINT_FIELDS = (
+    "record_id",
+    "记录序号",
+    "选品SKU",
+    "中文品名",
+    "目标站点",
+    "审核状态",
+    "提交运营",
+    "提交运营ID",
+    "运营小组",
+    "审批小组",
+    "1688货源",
+    "1688链接",
+    "参考链接",
+    "产品图片",
+)
+
+
+def _normalize_fingerprint_value(field, raw):
+    if field == "产品图片" and isinstance(raw, list):
+        return [
+            {k: item.get(k) for k in ("file_token", "name", "size", "type")}
+            if isinstance(item, dict)
+            else item
+            for item in raw
+        ]
+    return raw
+
+
+def _review_fingerprint(row):
+    stable = {
+        field: _normalize_fingerprint_value(field, row[field])
+        for field in _REVIEW_FINGERPRINT_FIELDS
+        if field in row
+    }
+    return hashlib.sha256(json.dumps(stable, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def prune_expired_idempotency_keys(c, *, retention_days=14, batch_limit=2000):
+    deleted = c.execute(
+        "DELETE FROM idempotency_keys WHERE ctid IN ("
+        "SELECT ctid FROM idempotency_keys WHERE created_at < now() - make_interval(days => %s) LIMIT %s"
+        ")",
+        (int(retention_days), int(batch_limit)),
+    ).rowcount
+    return max(0, deleted or 0)
+
 
 def supplier_urls(row):
     found = []
@@ -131,6 +178,7 @@ def import_records(db, gateway, *, pages=None):
     batch_id = uuid4()
     error = None
     owner_handovers = {"processed": 0, "succeeded": 0, "failed": 0}
+    pruned_idempotency = 0
     with db.connection() as c:
         c.execute("SELECT pg_advisory_lock(58017003)")
         c.commit()
@@ -153,6 +201,11 @@ def import_records(db, gateway, *, pages=None):
         else:
             owner_handovers = process_owner_handovers(db, gateway, owner_rows)
         finally:
+            try:
+                with c.transaction():
+                    pruned_idempotency = prune_expired_idempotency_keys(c)
+            except Exception:  # noqa: BLE001 - TTL cleanup must never abort sync or skip unlock
+                pass
             c.execute("SELECT pg_advisory_unlock(58017003)")
     return {
         "read": len(owner_rows),
@@ -162,6 +215,7 @@ def import_records(db, gateway, *, pages=None):
         "linked": count,
         "created": created,
         "owner_handovers": owner_handovers,
+        "pruned_idempotency_keys": pruned_idempotency,
         "thumbnails": cache_product_images(db, gateway, images),
     }
 
@@ -230,7 +284,7 @@ def _import_page(c, gateway, rows, batch_id):
             if owner_changed and not b:
                 continue
             item_id = b["work_item_id"] if b else uuid4()
-            fingerprint = hashlib.sha256(json.dumps(row, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            fingerprint = _review_fingerprint(row)
             group = value(row.get("运营小组")) or ident["groups"][0]
             owner_id = ident["id"]
             if b and (b["owner_id"] != owner_id or b["group_name"] != group):

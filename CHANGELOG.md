@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.13 — 2026-12-04
+
+Sync worker 0.29.11 computes review snapshot fingerprints from stable workbench fields and attachment tokens instead of volatile Feishu URLs or unrelated columns, stopping unnecessary `review_snapshots` table growth. Each sync cycle also removes up to 2,000 `idempotency_keys` older than 14 days in bounded batches.
+
 ## 0.10.12 — 2026-12-04
 
 API 0.29.10 checks the verified COS index before materializing historical Feishu artwork whose local cache copy has been evicted. Already-migrated originals read from COS without acquiring database row locks, while pending or unindexed legacy originals still materialize through Feishu with existing size and checksum verification.
