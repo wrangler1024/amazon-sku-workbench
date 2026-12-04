@@ -48,7 +48,7 @@ def _review_fingerprint(row):
     return hashlib.sha256(json.dumps(stable, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-def prune_expired_idempotency_keys(c, *, retention_days=14, batch_limit=2000):
+def prune_expired_idempotency_keys(c, *, retention_days=3, batch_limit=2000):
     deleted = c.execute(
         "DELETE FROM idempotency_keys WHERE ctid IN ("
         "SELECT ctid FROM idempotency_keys WHERE created_at < now() - make_interval(days => %s) LIMIT %s"

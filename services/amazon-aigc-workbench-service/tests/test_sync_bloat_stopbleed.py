@@ -68,8 +68,8 @@ def test_prune_expired_idempotency_keys_executes_bounded_delete():
             calls.append((sql, params))
             return FakeResult()
 
-    removed = prune_expired_idempotency_keys(FakeConn(), retention_days=14, batch_limit=2000)
+    removed = prune_expired_idempotency_keys(FakeConn())
     assert removed == 42
     assert len(calls) == 1
     assert "DELETE FROM idempotency_keys WHERE ctid IN" in calls[0][0]
-    assert calls[0][1] == (14, 2000)
+    assert calls[0][1] == (3, 2000)

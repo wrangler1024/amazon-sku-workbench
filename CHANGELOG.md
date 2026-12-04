@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.14 — 2026-12-04
+
+Sync worker 0.29.12 tightens `idempotency_keys` retention from 14 days to 3 days in bounded batches, keeping short-window write retry deduplication while preventing oversized cached API responses from dominating database storage.
+
 ## 0.10.13 — 2026-12-04
 
 Sync worker 0.29.11 computes review snapshot fingerprints from stable workbench fields and attachment tokens instead of volatile Feishu URLs or unrelated columns, stopping unnecessary `review_snapshots` table growth. Each sync cycle also removes up to 2,000 `idempotency_keys` older than 14 days in bounded batches.
